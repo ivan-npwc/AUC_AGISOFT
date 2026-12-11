@@ -1,5 +1,7 @@
 # AUC: counting Steller sea lions and northern fur seals in Agisoft Metashape (GPU / CPU)
 
+**English** | [Русский](README.ru.md) (installation and use)
+
 A plugin for Metashape Professional that counts four classes on the project orthomosaic: Steller sea lion
 adults, Steller sea lion pups, northern fur seal adults and northern fur seal pups. Every animal found becomes
 a point in the layer of its class; the counts and coordinates are saved as CSV and KML next to the project.
