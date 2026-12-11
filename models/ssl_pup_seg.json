@@ -1,0 +1,20 @@
+{
+ "classes": [
+  "ssl_pup"
+ ],
+ "dataset": "SSL_Pup",
+ "train_imgsz": 640,
+ "infer_imgsz": 1280,
+ "train_tile_px": 1024,
+ "seal_len_px_train_tile_median": 86.9,
+ "seal_len_px_train_tile_max": 135.1,
+ "seal_len_source": "labels/train (23736 animals)",
+ "max_det": 500,
+ "source_weights": "runs/ssl_pup_gpu/weights/best.pt",
+ "base_model": "yolo26n-seg.pt",
+ "draft": false,
+ "trained_on": "GPU NVIDIA GeForce RTX 5080 Laptop GPU (15.9 GB), torch 2.12.0.dev20260407+cu128, CUDA 12.8",
+ "val_mask_mAP50": 0.9741,
+ "val_mask_mAP50_95": 0.5266,
+ "val_box_mAP50": 0.9704
+}

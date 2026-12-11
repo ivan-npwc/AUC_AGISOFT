@@ -1,0 +1,25 @@
+{
+ "classes": [
+  "nfs_pup"
+ ],
+ "dataset": "NFS_Pup_SAM",
+ "train_imgsz": 1024,
+ "infer_imgsz": 2048,
+ "train_tile_px": 1024,
+ "tile_gsd_mm": 5.0,
+ "tile_gsd_source": "estimate (2026-12-10): pup outline median 127 px in the 1024 px NFS_Pup tiles, about 0.6-0.7 m; the other AUC models use 12 mm/px",
+ "infer_zoom": 1.25,
+ "infer_zoom_source": "2026-12-11, the user's choice: pups 25% larger on the window (4.0 mm/px). On 20260724_141038_01 (3 densest 40 m squares, 8406 observer pups) found 83.7% instead of 80.2%, in the densest pods (25+ pups within 2 m) 82.5% instead of 78.3%; extra 198 instead of 176. 3.5 mm/px gave 84.1%.",
+ "seal_len_px_train_tile_median": 127.3,
+ "seal_len_px_train_tile_max": 246.0,
+ "seal_len_source": "labels/train (64846 animals)",
+ "max_det": 1000,
+ "source_weights": "runs/nfs_pup_gpu/weights/best.pt",
+ "base_model": "yolo26n-seg.pt",
+ "draft": false,
+ "trained_on": "GPU NVIDIA GeForce RTX 5080 Laptop GPU (15.9 GB), torch 2.12.0.dev20260407+cu128, CUDA 12.8",
+ "trained_epochs": "27 of 40 (stopped by hand on 2026-12-10; mask mAP50 had not changed since epoch 10)",
+ "val_mask_mAP50": 0.6591,
+ "val_mask_mAP50_95": 0.4975,
+ "val_box_mAP50": 0.6614
+}

@@ -1,0 +1,7 @@
+﻿__pycache__/
+*.pyc
+*_auc.jpg
+auc_detections.csv
+# offline packages for install_metashape.bat (README, Installation): about 1.5 GB, never in the repository
+wheels/
+*.tmp

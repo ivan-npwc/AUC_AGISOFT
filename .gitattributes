@@ -1,0 +1,3 @@
+﻿* text=auto
+*.onnx binary
+*.bat text eol=crlf

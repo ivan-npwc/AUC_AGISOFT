@@ -1,0 +1,67 @@
+{
+ "kind": "rule",
+ "classes": [
+  "TF",
+  "F",
+  "AN",
+  "Bch"
+ ],
+ "size": {
+  "lL": 0.8,
+  "lW": 1.2
+ },
+ "bull_inside": 2.1,
+ "bull_outside": 2.5,
+ "territory_edge_m": 7.5,
+ "territory_alone_m": 2,
+ "source": "fitted 2026-12-11 on the observer's counts in the hexagons of 9 fur seal surveys of NFS_DB/2026_138_OPP (20 June - 25 July 2026; the observer's point inside the model's body outline; TN counted as TF), the model run on the whole orthomosaic",
+ "surveys": [
+  "20260620_085126",
+  "20260621_083851",
+  "20260622_084518",
+  "20260623_090517",
+  "20260625_085136",
+  "20260626_083723",
+  "20260628_084051",
+  "20260718_082702",
+  "20260725_073148"
+ ],
+ "leave_one_survey_out": {
+  "macro_f1": 0.863,
+  "count_error": 0.185,
+  "f1": {
+   "TF": 0.789,
+   "F": 0.997,
+   "AN": 0.727,
+   "Bch": 0.941
+  },
+  "auto": {
+   "TF": 348,
+   "F": 2336,
+   "AN": 912,
+   "Bch": 3524
+  },
+  "observer": {
+   "TF": 352,
+   "F": 2716,
+   "AN": 876,
+   "Bch": 3681
+  }
+ },
+ "now": {
+  "macro_f1": 0.796,
+  "count_error": 0.431,
+  "f1": {
+   "TF": 0.631,
+   "F": 0.997,
+   "AN": 0.661,
+   "Bch": 0.895
+  },
+  "auto": {
+   "TF": 174,
+   "F": 2346,
+   "AN": 1643,
+   "Bch": 2957
+  }
+ }
+}
