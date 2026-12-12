@@ -5,7 +5,8 @@ Installer of the AUC plugin; install_metashape.bat runs it with Metashape's own 
 1. Registers the plugin for this Windows user: the loader auc_loader.py in
    %LOCALAPPDATA%\\Agisoft\\Metashape Pro\\scripts, pointing to this folder.
 2. Installs into Metashape's Python one onnxruntime build, and numpy and opencv-python-headless if missing:
-     1 - NVIDIA GPU (CUDA): onnxruntime-gpu with CUDA and cuDNN as pip packages (about 1.5 GB; no CUDA Toolkit)
+     1 - NVIDIA GPU (CUDA): onnxruntime-gpu with CUDA and cuDNN as pip packages (about 1.5 GB; no CUDA Toolkit;
+         on Python 3.8 / 3.9 onnxruntime-gpu 1.19, and its CUDA 12 packages by name: CUDA12_PKGS)
      2 - any DirectX 12 GPU (DirectML): onnxruntime-directml
      3 - CPU only: onnxruntime
    Metashape is usually in Program Files: then Windows asks for administrator rights for this step only, so the
@@ -36,6 +37,11 @@ BUILDS = {"1": ("onnxruntime-gpu[cuda,cudnn]", "onnxruntime-gpu", "NVIDIA GPU (C
           "2": ("onnxruntime-directml", "onnxruntime-directml", "any DirectX 12 GPU (DirectML)"),
           "3": ("onnxruntime", "onnxruntime", "CPU only")}
 ORT_DISTS = ("onnxruntime", "onnxruntime-gpu", "onnxruntime-directml")
+# onnxruntime-gpu >= 1.21 brings the CUDA and cuDNN DLLs as pip packages through the extras [cuda,cudnn]. The newest
+# one for Python 3.8 / 3.9 (Metashape 2.0 - 2.2) is 1.19.2, a CUDA 12 build without these extras: pip installs it
+# without the DLLs and its CUDA provider does not load (LoadLibrary error 126). Then the same packages go by name.
+CUDA12_PKGS = ["nvidia-cuda-nvrtc-cu12~=12.0", "nvidia-cuda-runtime-cu12~=12.0", "nvidia-cufft-cu12~=11.0",
+               "nvidia-curand-cu12~=10.0", "nvidia-cudnn-cu12~=9.0"]
 NO_WINDOW = 0x08000000
 
 
@@ -174,6 +180,110 @@ def wheels_dir():
     return d if os.path.isdir(d) and any(f.lower().endswith(".whl") for f in os.listdir(d)) else None
 
 
+def pip_src():
+    return ["--no-index", "--find-links", wheels_dir()] if wheels_dir() else []
+
+
+def pe_imports(path):
+    """The DLLs a Windows DLL imports (its import table and delay-load table), lower case. Not the strings in
+    it: onnxruntime 1.3x names DLLs of other CUDA versions too, for its own search."""
+    import struct
+    with open(path, "rb") as f:
+        b = f.read()
+    pe = struct.unpack_from("<I", b, 0x3C)[0]
+    if b[pe:pe + 4] != b"PE\0\0":
+        return []
+    nsec, opt_size = struct.unpack_from("<H", b, pe + 6)[0], struct.unpack_from("<H", b, pe + 20)[0]
+    opt = pe + 24
+    dd = opt + (112 if struct.unpack_from("<H", b, opt)[0] == 0x20B else 96)   # data directories, PE32+ / PE32
+    secs = [struct.unpack_from("<IIII", b, opt + opt_size + 40 * i + 8) for i in range(nsec)]
+
+    def off(rva):                                    # RVA -> file offset
+        for vsize, va, rsize, raw in secs:
+            if va <= rva < va + max(vsize, rsize):
+                return rva - va + raw
+        return None
+
+    out = []
+    for idx, size, name_at in ((1, 20, 12), (13, 32, 4)):      # import descriptors, delay-load descriptors
+        rva = struct.unpack_from("<I", b, dd + 8 * idx)[0]
+        o = off(rva) if rva else None
+        while o is not None and o + size <= len(b) and any(b[o:o + size]):
+            n = off(struct.unpack_from("<I", b, o + name_at)[0])
+            if n is not None:
+                out.append(b[n:b.index(b"\0", n)].decode("ascii", "replace").lower())
+            o += size
+    return out
+
+
+def ort_gpu_has_cuda_extra():
+    """True if the installed onnxruntime-gpu brings its CUDA DLLs through the extras [cuda,cudnn] (>= 1.21)."""
+    import glob
+    for meta in glob.glob(os.path.join(site_dir(), "onnxruntime_gpu-*.dist-info", "METADATA")):
+        with open(meta, encoding="utf-8", errors="replace") as f:
+            if any(line.strip().lower() == "provides-extra: cuda" for line in f):
+                return True
+    return False
+
+
+def cuda_libs_missing():
+    """(CUDA major version, [the DLLs the CUDA provider of the installed onnxruntime-gpu imports that are nowhere:
+    not in the nvidia pip packages, CUDA_PATH or PATH]); (None, []) without onnxruntime-gpu."""
+    import re
+    dll = os.path.join(site_dir(), "onnxruntime", "capi", "onnxruntime_providers_cuda.dll")
+    try:
+        imports = pe_imports(dll)
+    except Exception:
+        return None, []
+    pat = re.compile(r"(cudart64|cublaslt64|cublas64|cudnn64|cufft64|curand64)_(\d+)\.dll$")
+    names = sorted(set(n for n in imports if pat.match(n)))
+    # the CUDA version: from the runtime or cuBLAS, whose DLL number is the CUDA major version (cudart64_110 = 11)
+    major = next((pat.match(n).group(2)[:2] for k in ("cudart64", "cublas64", "cublaslt64") for n in names
+                  if n.startswith(k + "_")), None)
+    dirs = [os.path.dirname(dll)]
+    for dp, _, fn in os.walk(os.path.join(site_dir(), "nvidia")):
+        if any(f.lower().endswith(".dll") for f in fn):
+            dirs.append(dp)
+    if os.environ.get("CUDA_PATH"):
+        dirs.append(os.path.join(os.environ["CUDA_PATH"], "bin"))
+    dirs += [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    have = set()
+    for d in dirs:
+        try:
+            have.update(f.lower() for f in os.listdir(d))
+        except OSError:
+            pass
+    return major, [n for n in names if n not in have]
+
+
+def add_cuda_libs(env, dry=False):
+    """The CUDA and cuDNN DLLs of the installed onnxruntime-gpu, as pip packages, if they are missing (see
+    CUDA12_PKGS). Returns 0 if they are there now. Not for onnxruntime-gpu >= 1.21: its extras bring them."""
+    if ort_gpu_has_cuda_extra():
+        return 0
+    major, miss = cuda_libs_missing()
+    if not miss:
+        return 0
+    say("The CUDA provider of onnxruntime needs %s - not installed." % ", ".join(miss))
+    if major != "12":
+        say("These are CUDA %s libraries: install the CUDA Toolkit and cuDNN of that version from nvidia.com, or\n"
+            "choose DirectML (2)." % (major or "?"))
+        return 1
+    cmd = [sys.executable, "-I", "-m", "pip", "install", "--no-warn-script-location"] + pip_src() + CUDA12_PKGS
+    say("Installing them (about 1.5 GB):\n> " + subprocess.list2cmdline(cmd))
+    if dry:
+        return 0
+    rc = subprocess.call(cmd, env=env)
+    if rc != 0:
+        say("\npip failed (exit code %d)." % rc)
+        return rc
+    _, miss = cuda_libs_missing()
+    if miss:
+        say("Still missing: %s." % ", ".join(miss))
+        return 1
+    return 0
+
+
 def pip_commands(choice, st, reinstall=False):
     """The pip commands that install the build `choice` ([] if it is installed and works)."""
     spec, dist, _ = BUILDS[choice]
@@ -188,7 +298,7 @@ def pip_commands(choice, st, reinstall=False):
     if not pkgs:
         return []
     py = [sys.executable, "-I", "-m", "pip"]
-    src = ["--no-index", "--find-links", wheels_dir()] if wheels_dir() else []
+    src = pip_src()
     cmds = []
     rm = [k for k in ORT_DISTS if k in d]
     if rm and not ort_ok:                        # only one onnxruntime build at a time: they share files
@@ -209,7 +319,7 @@ def install_packages(choice, reinstall=False, dry=False):
     if not cmds:
         say("%s is installed already (install_metashape.bat %s --reinstall installs it again)."
             % (BUILDS[choice][1], choice))
-        return 0
+        return add_cuda_libs(env, dry) if choice == "1" else 0
     if wheels_dir():
         say("Offline: the packages come from %s" % wheels_dir())
     for cmd in cmds:
@@ -220,6 +330,10 @@ def install_packages(choice, reinstall=False, dry=False):
         if rc != 0 and "install" in cmd:
             say("\npip failed (exit code %d). Without the internet put the packages into the folder wheels next to "
                 "install_metashape.bat (README, Installation)." % rc)
+            return rc
+    if choice == "1" and not dry:
+        rc = add_cuda_libs(env)
+        if rc != 0:
             return rc
     if dry:
         return 0
@@ -357,8 +471,15 @@ def main(argv):
     rc = selfcheck()
     st = state()
     if rc == 2 and "onnxruntime-gpu" in st.get("dists", {}):
-        say("\nCUDA does not run on this computer (see above). Usually the NVIDIA driver is too old (update it from\n"
-            "nvidia.com) or the GPU is too old for this CUDA version. The DirectML build runs on any DirectX 12 GPU.")
+        _, miss = cuda_libs_missing()
+        if miss:
+            say("\nCUDA does not run on this computer: the CUDA libraries %s are missing (see above).\n"
+                "Run install_metashape.bat 1 again with the internet. The DirectML build runs on any DirectX 12 GPU."
+                % ", ".join(miss))
+        else:
+            say("\nCUDA does not run on this computer (see above). Usually the NVIDIA driver is too old (update it "
+                "from\nnvidia.com) or the GPU is too old for this CUDA version. The DirectML build runs on any "
+                "DirectX 12 GPU.")
         if (yes or ask("Install the DirectML build instead? [Y/n]: ", "y").lower().startswith("y")) \
                 and install("2", False, False) == 0:
             say("\nChecking the models again...")

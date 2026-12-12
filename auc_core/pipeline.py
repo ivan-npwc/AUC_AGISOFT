@@ -837,7 +837,8 @@ def _nvidia_dll_dirs():
 
 
 def _preload_cuda():
-    """onnxruntime-gpu >= 1.21 finds CUDA/cuDNN DLLs installed as pip packages (nvidia-*) this way."""
+    """CUDA/cuDNN DLLs installed as pip packages (nvidia-*) for onnxruntime-gpu: >= 1.21 loads them with its
+    preload_dlls, older ones (1.19 on Python 3.8 / 3.9) find them loaded here."""
     if _DLLS_PRELOADED[0]:
         return
     _DLLS_PRELOADED[0] = True
@@ -859,7 +860,18 @@ def _preload_cuda():
                     pass
     import onnxruntime as ort
     fn = getattr(ort, "preload_dlls", None)
-    if fn is not None:
+    if fn is None:
+        # onnxruntime < 1.21 (1.19 is the newest for Python 3.8 / 3.9) has no preload_dlls: the CUDA libraries its
+        # CUDA provider imports are loaded here by full path, so that Windows finds them already in memory
+        for pre in ("cublaslt64_", "cublas64_", "cufft64_", "curand64_", "nvrtc64_", "cudnn64_"):
+            for d in dirs:
+                for f in sorted(os.listdir(d)):
+                    if f.lower().startswith(pre) and f.lower().endswith(".dll"):
+                        try:
+                            ctypes.WinDLL(os.path.join(d, f))
+                        except Exception as e:
+                            print("AUC: %s not loaded (%s)" % (f, e))
+    else:
         try:
             import contextlib
             import io

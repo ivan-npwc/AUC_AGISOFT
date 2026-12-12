@@ -312,6 +312,10 @@ def run_on_chunk(chunk, pipe, params, ui_opts, progress=None, log=print, folder=
             res["ssl_split_note"] = season_note + " " + res["ssl_split_note"]
     elif season == "late" and bool(ui_opts.get("ssl_split")) and {"ssl_adult", "ssl_pup"} <= keys:
         res["ssl_split_note"] = season_note
+    elif bool(ui_opts.get("ssl_split")) and "ssl_adult" in keys and "ssl_pup" not in keys:
+        res["ssl_split_note"] = ("Sea lion pups were not counted, so sea lion adults are not split into age groups "
+                                 "(TF, TN, F, AN, SA, J): the groups are made around the pups. Tick Steller sea lion "
+                                 "pup too.")
     if ssl_split and not smodel and ui_opts.get("ssl_method", "morph") == "morph" and res.get("ssl_split_note"):
         res["ssl_split_note"] = ("The model %s.json is not in the models folder: body area thresholds used. "
                                  % SSL_MORPH_MODEL) + res["ssl_split_note"]
@@ -338,6 +342,7 @@ def _harem_spots(pipe, reader, ortho, upm, region, ui_opts, day, progress=None):
     note says why)."""
     import numpy as np
     from auc_core import harems as hm
+    from auc_core.pipeline import device_target
     until = ui_opts.get("nfs_harem_until", UI_DEFAULTS["nfs_harem_until"])
     period = hm.harem_period(day, until)
     if period is False:
@@ -346,7 +351,7 @@ def _harem_spots(pipe, reader, ortho, upm, region, ui_opts, day, progress=None):
     model = getattr(pipe, "harem_model", None)
     if model is None:
         p = pipe.p
-        model = hm.load_harem_model(ui_opts.get("models_dir"), p["device"], auc.device_target(p), p["threads"])
+        model = hm.load_harem_model(ui_opts.get("models_dir"), p["device"], device_target(p), p["threads"])
         if model is None:
             return {"note": "The harem model %s.onnx is not in the models folder: fur seal adults are not split."
                             % hm.HAREM_MODEL}
@@ -750,6 +755,9 @@ def show_dialog():
         lb_m.setWordWrap(True)
         grid.addWidget(cb, i, 0); grid.addWidget(lb_m, i, 1)
         cb_cls[k], lb_model[k] = cb, lb_m
+    # sea lion age groups are made around the pups: said here, where the classes are ticked
+    lb_cls_ssl = QtWidgets.QLabel(); lb_cls_ssl.setWordWrap(True); lb_cls_ssl.setVisible(False)
+    grid.addWidget(lb_cls_ssl, len(auc.SPECIES_KEYS), 0, 1, 2)
     grid.setColumnStretch(1, 1)
     top.addWidget(g_cls)
 
@@ -852,7 +860,8 @@ def show_dialog():
     # sea lion age groups: in tab Settings, group Steller sea lion (after the confidence thresholds)
     f_ssl = f_sssl
     cb_ssl = QtWidgets.QCheckBox("Split adults into age groups: TF harem bulls, TN territorial bulls without "
-                                 "females, F females, AN non-harem bulls, SA subadult males, J juveniles")
+                                 "females, F females, AN non-harem bulls, SA subadult males, J juveniles "
+                                 "(only when the pups are counted too)")
     cb_ssl.setChecked(o["ssl_split"])
     cb_ssl.setToolTip("Harems are where the pups are: a sea lion adult close to found pups is in a harem. The body\n"
                       "outline (from the model mask) is compared with the adults next to pups (mostly females).\n"
@@ -1205,6 +1214,13 @@ def show_dialog():
         for w in (sp_ht, sp_hb):            # the harem outlines: morphometry only
             row_visible(f_sssl, w, not area_rule)
         warn ="<span style='color:#b04000'>%s</span>"
+        adults_only = (cb_cls["ssl_adult"].isChecked() and cb_cls["ssl_adult"].isEnabled()
+                       and not (cb_cls["ssl_pup"].isChecked() and cb_cls["ssl_pup"].isEnabled()))
+        lb_cls_ssl.setVisible(adults_only and cb_ssl.isChecked())
+        lb_cls_ssl.setText(warn % ("Sea lion age groups (TF, TN, F, AN, SA, J) are made around the pups: without %s "
+                                   "the sea lion adults are counted as one class, not split into groups."
+                                   % ("Steller sea lion pup ticked" if cb_cls["ssl_pup"].isEnabled()
+                                      else "the sea lion pup model")))
         if not both:
             miss = ["%s (%s)" % (auc.LABEL[k], "no model file" if not cb_cls[k].isEnabled() else "not ticked")
                     for k in ("ssl_adult", "ssl_pup") if not (cb_cls[k].isChecked() and cb_cls[k].isEnabled())]

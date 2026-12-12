@@ -16,6 +16,11 @@ Counting runs on the GPU (NVIDIA CUDA, or any DirectX 12 GPU through DirectML) o
 
 A class without a model is disabled in the dialog and is not counted.
 
+> **Sea lion age groups need the pups.** The sea lion adults are split into the groups `TF`, `TN`, `F`, `AN`,
+> `SA`, `J` around the pups found next to them. So to get the groups, tick both **Steller sea lion adult** and
+> **Steller sea lion pup**. With the adults alone they are counted as one class, `SSL adult`: the dialog warns
+> under the list of classes, and the results say why.
+
 - How each model was trained, its accuracy and its limits: [Models and training](#models-and-training).
 - How fur seal adults are split into bulls, females, bachelors and juveniles, and what that needs:
   [Fur seal age groups](#fur-seal-age-groups).
@@ -28,8 +33,8 @@ A class without a model is disabled in the dialog and is not counted.
 ## Installation (once)
 
 Needs Agisoft Metashape **Professional** (Standard has no Python) on 64-bit Windows 10 or 11. Tested with
-Metashape 2.3 (Python 3.12). The code is kept to the Python 3.8 syntax for older Metashape versions, but they were
-not tried.
+Metashape 2.3 (Python 3.12), and on a computer with an older Metashape on Python 3.9 (see
+[Which GPUs it was tested on](#which-gpus-it-was-tested-on)). The code is kept to the Python 3.8 syntax.
 
 1. Put the plugin folder (cloned with git, or the unpacked ZIP from GitHub) where it will stay: Metashape loads
    the plugin from it by its full path. Any folder will do, also one with spaces or non-Latin letters in its name.
@@ -46,7 +51,9 @@ not tried.
    - shows the GPUs it found and asks which `onnxruntime` build to install, with the one recommended for this
      computer:
      - **1 — NVIDIA (CUDA)**: `onnxruntime-gpu` with CUDA and cuDNN from pip (about 1.5 GB; no CUDA Toolkit
-       needed, only a recent NVIDIA driver). The fastest option.
+       needed, only a recent NVIDIA driver). The fastest option. With a Metashape on Python 3.8 or 3.9
+       (Metashape 2.0–2.2) pip finds `onnxruntime-gpu` 1.19 at most, which comes without the CUDA libraries;
+       the installer then installs the CUDA 12 and cuDNN 9 packages by name.
      - **2 — DirectML**: any DirectX 12 GPU (NVIDIA, AMD, Intel), small download.
      - **3 — CPU only**.
      - **0 — keep the installed build**: only register the plugin and check it.
@@ -79,7 +86,8 @@ Other things to know:
   ```
 
   For DirectML download `onnxruntime-directml` instead of `onnxruntime-gpu[cuda,cudnn]`, and for the CPU only,
-  `onnxruntime`.
+  `onnxruntime`. For CUDA with a Metashape on Python 3.8 or 3.9, add the CUDA packages to the line:
+  `nvidia-cuda-nvrtc-cu12 nvidia-cuda-runtime-cu12 nvidia-cufft-cu12 nvidia-curand-cu12 nvidia-cudnn-cu12`.
 - **One build at a time.** Only one `onnxruntime` build can be installed in Metashape's Python. The GPU build also
   runs on the CPU, so other plugins that use `onnxruntime` keep working.
 - **The user folder** `%APPDATA%\Python\Python3xx\site-packages`. Metashape loads packages from it before its own.
@@ -92,14 +100,17 @@ Other things to know:
 
 ### Which GPUs it was tested on
 
-Tested on one computer (December 2026): Windows 11 Pro, Metashape Professional 2.3.0 (Python 3.12), CPU Intel Core
-Ultra 9 275HX, GPU **NVIDIA GeForce RTX 5080 Laptop GPU** (16 GB, driver 616.87).
+Tested (December 2026) on the main computer: Windows 11 Pro, Metashape Professional 2.3.0 (Python 3.12), CPU Intel
+Core Ultra 9 275HX, GPU **NVIDIA GeForce RTX 5080 Laptop GPU** (16 GB, driver 616.87). And on a second computer:
+Metashape on **Python 3.9**, GPU **NVIDIA GeForce RTX 2070** (driver 572.60) next to an Intel UHD Graphics.
 
 | Device | Status |
 | --- | --- |
 | NVIDIA RTX 5080 Laptop, CUDA (`onnxruntime-gpu` 1.32, CUDA 13) — build 1 | tested: all five models, full counts in Metashape |
 | CPU Intel Core Ultra 9 275HX — build 3, or the CPU of any build | tested: all five models |
 | DirectML (`onnxruntime-directml` 1.24) — build 2 | tested on the same NVIDIA GPU only: the same results as on the CPU |
+| NVIDIA RTX 2070, DirectML (`onnxruntime-directml` 1.19, Python 3.9) — build 2 | tested: counts in Metashape |
+| NVIDIA RTX 2070, CUDA (`onnxruntime-gpu` 1.19, CUDA 12, Python 3.9) — build 1 | failed in the first version of the installer: it did not install the CUDA libraries, and every model ran on the CPU. Fixed, but **not tested again** yet |
 | AMD GPUs (Radeon, discrete or integrated) | **not tested**. They should run through DirectML (build 2) |
 | Intel GPUs (integrated Iris Xe / UHD / Arc graphics, discrete Arc) | **not tested**. They should run through DirectML (build 2) |
 | Other NVIDIA GPUs, older NVIDIA drivers, GPUs with little memory | **not tested** |
@@ -162,9 +173,11 @@ Tab **Count**:
 
 Tab **Settings**, Steller sea lion:
 
-- **Split adults into age groups** (on by default; needs both sea lion classes, adult and pup, ticked in tab Count,
-  else the box says which one is missing): the adults are split into the observer's groups `TF`, `TN`, `F`, `AN`,
-  `SA`, `J`. **Groups by**:
+- **Split adults into age groups** (on by default): the adults are split into the observer's groups `TF`, `TN`,
+  `F`, `AN`, `SA`, `J`. **It works only when the sea lion pups are counted too**: both **Steller sea lion adult**
+  and **Steller sea lion pup** ticked in tab Count. The groups are made around the found pups, so without the pups
+  the sea lion adults are not split but counted as one class, `SSL adult`; the dialog warns under the list of
+  classes. **Groups by**:
   - **Body outline morphometry and placement** (default): a model fitted on the observer's counts
     (`models/ssl_groups_morph.json`) takes the shape of the body outline (length, widths, length / width,
     convexity, area, all relative to the adults next to the pups) and where the animal lies around the pups and the
@@ -770,8 +783,9 @@ animal lies against the pups and how large its outline is. Harems are where the 
 territorial bulls lie by the pups; non-harem bulls and subadult males lie apart.
 
 **What is needed**
-- Both sea lion classes ticked in tab Count, adult and pup, and **Split adults into age groups** ticked in tab
-  Settings, group Steller sea lion.
+- Both sea lion classes ticked in tab Count, adult **and pup**, and **Split adults into age groups** ticked in tab
+  Settings, group Steller sea lion. The groups are made around the pups, so **without counting the pups the sea
+  lion age groups cannot be counted**: the adults are then counted as one class, `SSL adult`.
 - A survey before the harems break up (see *Season* below).
 - Pups found by the model. With no pup found nothing is split, and the results say so.
 - One quality of image over the whole area, as for the fur seals: the areas are compared with each other.
