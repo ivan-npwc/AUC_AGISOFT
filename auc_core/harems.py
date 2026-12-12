@@ -179,7 +179,59 @@ def find_harem_spots(model, read, extent, units_per_m=(1.0, 1.0), conf=0.05, gro
     del rgb
     mask = grow_mask(mask, res, grow_m)
     mask[~data] = 0
-    rings = mask_rings(mask, extent[0], extent[1], res * units_per_m[0], res * units_per_m[1])
+    grid = (extent[0], extent[1], res * units_per_m[0], res * units_per_m[1])
+    rings = mask_rings(mask, *grid)
     return {"rings": rings, "spots": len(rings), "area_m2": round(float(mask.sum()) * res * res, 1),
             "windows": nwin, "t_read_s": round(t1 - t0, 1), "t_find_s": round(time.time() - t1, 1),
-            "res_m": res, "conf": conf, "grow_m": grow_m}
+            "res_m": res, "conf": conf, "grow_m": grow_m, "mask": mask, "grid": grid}
+
+
+IN_SSL_HAREM = 0.5                 # a spot with more than this share of its area inside the sea lion harems is in them
+
+
+def filter_spots(h, ssl_harem_rings=(), animals_xy=(), min_animals=2, in_ssl=IN_SSL_HAREM):
+    """The user's rules on the spots of find_harem_spots (h, changed in place and returned):
+    - no fur seal harem inside a sea lion harem, though the two may overlap: a spot with more than in_ssl (share,
+      0 = off) of its area inside ssl_harem_rings ((N, 2) CRS outlines of the sea lion harems) is dropped, one that
+      only overlaps them is kept whole;
+    - a fur seal harem is not one animal: a spot with fewer than min_animals of animals_xy ((N, 2) CRS: the fur
+      seal adults, as fur seal harems may have no pups) inside it is dropped.
+    Adds "spots_in_ssl_harems", "spots_few_animals" (spots dropped), "in_ssl" and "min_animals"."""
+    import cv2
+    mask, grid = h.get("mask"), h.get("grid")
+    if mask is None or grid is None:
+        return h
+    left, top, rx, ry = grid
+    res = h["res_m"]
+    mask = mask.copy()
+    h["spots_in_ssl_harems"] = 0
+    h["in_ssl"] = float(in_ssl)
+    rings = [np.asarray(r, np.float64) for r in ssl_harem_rings or () if len(r) >= 3]
+    if rings and in_ssl > 0:
+        ssl = np.zeros_like(mask)
+        cv2.fillPoly(ssl, [np.round(np.column_stack([(r[:, 0] - left) / rx - 0.5, (top - r[:, 1]) / ry - 0.5])
+                                    ).astype(np.int32) for r in rings], 1)
+        n, lab = cv2.connectedComponents(mask.astype(np.uint8), connectivity=8)
+        area = np.bincount(lab.ravel(), minlength=n)
+        inside = np.bincount(lab.ravel(), weights=(ssl > 0).ravel().astype(np.float64), minlength=n)
+        drop = inside > in_ssl * np.maximum(area, 1)
+        drop[0] = False
+        h["spots_in_ssl_harems"] = int(drop.sum())
+        mask[drop[lab]] = 0
+    h["spots_few_animals"] = 0
+    h["min_animals"] = int(min_animals)
+    if min_animals > 0:
+        n, lab = cv2.connectedComponents(mask.astype(np.uint8), connectivity=8)
+        xy = np.asarray(animals_xy, np.float64).reshape(-1, 2)
+        c = np.floor((xy[:, 0] - left) / rx).astype(np.int64), np.floor((top - xy[:, 1]) / ry).astype(np.int64)
+        ok = (c[0] >= 0) & (c[0] < mask.shape[1]) & (c[1] >= 0) & (c[1] < mask.shape[0])
+        per = np.bincount(lab[c[1][ok], c[0][ok]], minlength=n)
+        few = per < min_animals
+        few[0] = False
+        h["spots_few_animals"] = int(few.sum())
+        mask[few[lab]] = 0
+    h["mask"] = mask
+    h["rings"] = mask_rings(mask, left, top, rx, ry)
+    h["spots"] = len(h["rings"])
+    h["area_m2"] = round(float(mask.sum()) * res * res, 1)
+    return h

@@ -227,7 +227,21 @@ Tab **Settings**, all classes:
   `.json` overrides this field for that model.
 - **Same animal in two classes, IoU**: every class has its own model, so one animal is sometimes found by two of
   them (e.g. a sea lion pup and a fur seal look alike). If the boxes overlap more than the threshold (default
-  0.6), the more confident class is kept. A pup next to its mother overlaps much less. 0 = off.
+  0.6), the more confident class is kept. A pup next to its mother overlaps much less. 0 = off. A fur seal pup
+  and a sea lion pup are not decided by this rule but by the next one.
+- **Fur seal pup next to a sea lion is a sea lion pup, within** (default 1 m; 0 = off). The user's rule: a pup
+  next to sea lions is a sea lion pup. With both pup classes ticked:
+  - a fur seal pup whose mask outline overlaps a found sea lion pup by more than **Fur seal pup on a sea lion pup
+    is dropped, outlines overlapping more than** (default 30 % of the smaller one; 0 = off) is the same animal
+    with two points: the fur seal pup is dropped. Almost no pair overlapped by 5–30 %. Turned off, such a pup is
+    counted twice: on the squares of 25 June the next rule then made 133 of them sea lion pups, 596 sea lion pups
+    instead of 481. On the observer's 2026 counts (study squares
+    of three sea lion surveys and of the fur seal pup count of 24 July) 389 of 399 such pups were the observer's
+    sea lion pups, and none of 126 on the fur seal pup count was a fur seal pup;
+  - a fur seal pup whose nearest adult is a sea lion closer than this distance (centres) is a sea lion pup. At
+    1 m it took 63 of the 158 sea lion pups found only by the fur seal pup model, and 20 of the 4 396 fur seal
+    pups (0.5 %). At 1.5 m: 78 of 158 and 59 (1.3 %).
+  The results say how many pups each part moved.
 - **Prediction window** (slider, 25–100 %): the part of the model input filled with the orthomosaic, the rest is
   padded grey. A model returns at most 1000 (fur seals) / 500 (sea lions) animals per window; in a very dense
   colony a full window (24.6 m) can hold more and the extra animals are lost. The results say how many windows hit
@@ -563,7 +577,8 @@ Common to all four:
   small animals are lost, pups first.
 - **One animal, two models.** Each set is annotated for its own class only, so on a mixed haul-out one animal
   can be found by two models (a sea lion pup and a fur seal look alike). The **Same animal in two classes,
-  IoU** rule keeps the more confident class.
+  IoU** rule keeps the more confident class; a fur seal pup on a sea lion pup is dropped, and a fur seal pup
+  next to sea lions becomes a sea lion pup (**Fur seal pup next to a sea lion is a sea lion pup**).
 - **Dense colonies.** A window returns at most `max_det` animals: 500 sea lions or 1000 fur seals. In a denser
   colony, use a smaller **Prediction window**.
 - **Season.** Only summer surveys (June–August) were used for training.
@@ -1105,6 +1120,19 @@ In the plugin: **Rookery → Find the harem spots with the model** (see [Running
 averaged to 10 cm/px, as the training tiles were; the model runs in 1024 px windows (102 m) that overlap by 1/8
 on each side. Pieces under 0.25 m² are dropped. The spots are saved as the layer `AUC NFS harem spots`; holes
 inside a spot are not kept. On the 2026 surveys this took about 8 s per survey on the GPU, besides the count.
+
+The user's rules on the spots of the model, applied before they are saved and used:
+- **No fur seal harem inside a sea lion harem, though the two may overlap.** A spot with more than **Harem spots
+  (model) - dropped if inside sea lion harems more than** (default 50 % of its area; 0 = off) inside the sea lion
+  harem outlines (layer `AUC SSL harems`, made when the sea lion adults are split in the harem period) is
+  dropped; a spot that overlaps them less is kept whole. So the sea lions are split first, then the fur seals.
+- **A fur seal harem is not one animal.** A spot with fewer than **Harem spots (model) - at least this many fur
+  seal adults** (2 by default; 0 turns it off) fur seal adults inside it, by their centres, is dropped.
+- **Fur seal harems, unlike sea lion harems, can be without pups.** Only the fur seal adults count here; the pups
+  are never needed for the spots or the fur seal groups.
+
+The results say how many spots each rule dropped. A layer of spots edited by hand and chosen
+as the rookery is used as it is.
 
 The layer can be corrected by hand and chosen as the rookery of the next count. Only the outer outline of a
 polygon is used, as for any rookery polygon: a hole cut into a spot is ignored, so reshape or delete the spot

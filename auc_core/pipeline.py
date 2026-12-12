@@ -779,6 +779,10 @@ DEFAULTS = {
     "cross_iou": 0.6,          # one animal taken by two models (e.g. sea lion pup / fur seal): box IoU above
                                # this keeps only the more confident class (0 = off; a pup next to its mother
                                # overlaps much less)
+    "pup_same_pct": 30,        # a fur seal pup whose outline overlaps a sea lion pup by more than this % of the
+                               # smaller one is that sea lion pup again: dropped (0 = off)
+    "pup_ssl_near_m": 1.0,     # a fur seal pup whose nearest adult is a sea lion this close is a sea lion pup
+                               # (the user's rule; 0 = off)
     "self_iou": 0.7,           # one class: two boxes of one animal (also from the same window)
     "nest_iom": 0.8,           # one class: a box lying mostly inside another (part of an animal, or one box
                                # over two animals) - intersection / smaller area above this; 0 = off
@@ -1215,6 +1219,94 @@ def _box_iou(a, B):
     return inter / (aa + ab - inter + 1e-12)
 
 
+PUP_SAME_IOM = 0.3     # fur seal pup and sea lion pup outlines overlapping more (of the smaller): one animal
+
+
+def _nearest_within(q, ref, r):
+    """For each point of q (N, 2) the distance to the nearest point of ref (M, 2) and its index, if closer than r
+    (else inf, -1). A grid of cells of r, so that large colonies stay fast."""
+    n = len(q)
+    dist, idx = np.full(n, np.inf), np.full(n, -1, np.int64)
+    if n == 0 or len(ref) == 0 or r <= 0:
+        return dist, idx
+    cells = {}
+    for j, (cx, cy) in enumerate(np.floor(ref / r).astype(np.int64)):
+        cells.setdefault((cx, cy), []).append(j)
+    for i, (cx, cy) in enumerate(np.floor(q / r).astype(np.int64)):
+        cand = [j for dx in (-1, 0, 1) for dy in (-1, 0, 1) for j in cells.get((cx + dx, cy + dy), ())]
+        if cand:
+            d = np.hypot(ref[cand, 0] - q[i, 0], ref[cand, 1] - q[i, 1])
+            k = int(d.argmin())
+            if d[k] <= r:
+                dist[i], idx[i] = d[k], cand[k]
+    return dist, idx
+
+
+def _outline_overlap(p, q, px=0.01):
+    """Intersection / the smaller area of two outlines (metres), rasterised at 1 cm."""
+    import cv2
+    lo = np.minimum(p.min(0), q.min(0))
+    hi = np.maximum(p.max(0), q.max(0))
+    w, h = (np.ceil((hi - lo) / px) + 2).astype(int)
+    if w * h > 4e6:
+        return 0.0
+    a = np.zeros((h, w), np.uint8)
+    b = np.zeros((h, w), np.uint8)
+    cv2.fillPoly(a, [np.round((p - lo) / px).astype(np.int32)], 1)
+    cv2.fillPoly(b, [np.round((q - lo) / px).astype(np.int32)], 1)
+    return float((a & b).sum()) / max(1.0, float(min(a.sum(), b.sum())))
+
+
+def pup_species(animals, counts, units_per_m=(1.0, 1.0), near_m=1.0, same_iom=PUP_SAME_IOM):
+    """The user's rule: a pup next to sea lions is a sea lion pup. On the counted animals (before the age groups):
+    - a fur seal pup whose mask outline overlaps a sea lion pup's by more than same_iom of the smaller one (0 = off)
+      is that sea lion pup found again by the fur seal pup model: dropped. On the observer's 2026 counts 389 of 399 such
+      pups were the observer's sea lion pups, and none of 126 on the fur seal pup count was a fur seal pup;
+    - a fur seal pup whose nearest adult is a sea lion closer than near_m (centres; 0 = off) is a sea lion pup.
+      At 1 m: 40 % of the observer's sea lion pups taken by the fur seal pup model alone, and 0.5 % of the
+      observer's fur seal pups.
+    Needs the sea lion pups counted. Changes animals and counts in place; returns {"pups_dropped", "pups_to_ssl"}."""
+    out = {"pups_dropped": 0, "pups_to_ssl": 0}
+    if "nfs_pup" not in counts or "ssl_pup" not in counts:
+        return out
+    ux, uy = units_per_m
+    m = lambda a: np.array([a["x"] / ux, a["y"] / uy])
+    ip = [i for i, a in enumerate(animals) if a["cls"] == "nfs_pup"]
+    isp = [i for i, a in enumerate(animals) if a["cls"] == "ssl_pup"]
+    if not ip:
+        return out
+    q = np.array([m(animals[i]) for i in ip])
+    drop = set()
+    if isp and same_iom > 0:
+        d, j = _nearest_within(q, np.array([m(animals[i]) for i in isp]), 1.5)
+        for k, (dk, jk) in enumerate(zip(d, j)):
+            if jk < 0:
+                continue
+            a, b = animals[ip[k]], animals[isp[jk]]
+            if a.get("outline") is not None and b.get("outline") is not None:
+                s = np.array([ux, uy])
+                same = _outline_overlap(np.asarray(a["outline"]) / s, np.asarray(b["outline"]) / s) > same_iom
+            else:
+                same = dk < 0.25
+            if same:
+                drop.add(ip[k])
+    if near_m > 0:
+        sa = np.array([m(a) for a in animals if a["cls"] == "ssl_adult"]).reshape(-1, 2)
+        na = np.array([m(a) for a in animals if a["cls"] == "nfs_adult"]).reshape(-1, 2)
+        ds, _ = _nearest_within(q, sa, near_m)
+        dn, _ = _nearest_within(q, na, near_m)
+        for k in range(len(ip)):
+            if ip[k] not in drop and ds[k] <= near_m and ds[k] < dn[k]:
+                animals[ip[k]]["cls"] = "ssl_pup"
+                out["pups_to_ssl"] += 1
+    if drop:
+        animals[:] = [a for i, a in enumerate(animals) if i not in drop]
+    out["pups_dropped"] = len(drop)
+    counts["nfs_pup"] -= out["pups_dropped"] + out["pups_to_ssl"]
+    counts["ssl_pup"] += out["pups_to_ssl"]
+    return out
+
+
 def merge_windows(boxes, scores, wins, iou_thr):
     """Same animal found in several overlapping windows: keep the most confident one.
     Detections of one window are never merged (the end-to-end head already separated them)."""
@@ -1417,7 +1509,10 @@ class AucPipeline(object):
                         block_animals.append(a)
                 if len(self.models) > 1 and p["cross_iou"] > 0 and block_animals:
                     n0 = len(block_animals)
-                    cls_id = np.array([SPECIES_KEYS.index(a["cls"]) for a in block_animals])
+                    # a fur seal pup on a sea lion pup: left to pup_species (the sea lion pup stays), not to the
+                    # confidence - the same id never suppresses
+                    cls_id = np.array([SPECIES_KEYS.index("ssl_pup" if a["cls"] == "nfs_pup" else a["cls"])
+                                       for a in block_animals])
                     keep = merge_windows(np.array([a["bpx"] for a in block_animals]),
                                          np.array([a["conf"] for a in block_animals]), cls_id, float(p["cross_iou"]))
                     block_animals = [block_animals[i] for i in sorted(keep)]
@@ -1433,6 +1528,8 @@ class AucPipeline(object):
                 done += 1
                 prog(done)
         animals = self._merge_seams(animals, counts, stats)
+        stats.update(pup_species(animals, counts, units_per_m, float(p.get("pup_ssl_near_m", 0) or 0),
+                                 float(p.get("pup_same_pct", 0) or 0) / 100.0))
         stats["devices"] = {m.key: m.device for m in self.models}    # a GPU may have failed while counting
         stats["gpu_fallback"] = self.gpu_fallback()
         stats["t_total_s"] = time.time() - t0

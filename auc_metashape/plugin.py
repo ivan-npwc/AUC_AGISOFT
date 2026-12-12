@@ -52,6 +52,9 @@ UI_DEFAULTS = {"models_dir": os.path.join(REPO, "models"), "only_selected": Fals
                "nfs_tn_alone_m": 2.0,        # ... with no other fur seal closer than this
                "nfs_harem_conf": 0.05,       # harem spots of the model: confidence threshold
                "nfs_harem_grow_m": 0.0,      # ... grown outwards by this
+               "nfs_harem_min_adults": 2,    # ... a spot with fewer fur seal adults inside is not a harem (user)
+               "nfs_harem_in_ssl_pct": 50,   # ... a spot with more than this % of its area in sea lion harems is
+                                             # inside them: dropped (user: no fur seal harem inside a sea lion one)
                "nfs_harem_until": "08-01",   # fur seal harems last until this day: no spots searched later
                "ssl_rule": 5}     # version of the sea lion defaults: older remembered values are replaced
 SSL_RULE_KEYS = ("ssl_harem_m", "ssl_harem_pups", "ssl_bull_factor", "ssl_outside_factor", "ssl_juvenile_factor",
@@ -148,82 +151,21 @@ def run_on_chunk(chunk, pipe, params, ui_opts, progress=None, log=print, folder=
         harem = _harem_spots(pipe, reader, ortho, upm, region, ui_opts, day, progress) if use_model else None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    if harem:
-        res["nfs_harem"] = {k: v for k, v in harem.items() if k != "rings"}
-        if harem.get("rings"):
-            rookery = harem["rings"]
-            res["nfs_harem_rings"] = rookery
     res["stats"].update(exports=reader.n_exports, t_export_s=round(reader.t_export, 1),
                         ortho_res_mm=round(raster_res_m(ortho) * 1000, 2),
                         gpu_fallback=pipe.gpu_fallback())     # the harem model too
     if harem and getattr(pipe, "harem_model", None) is not None:
         res["stats"]["devices"]["nfs_harem"] = pipe.harem_model.device
-    from auc_core import group_map50, split_fur_seals
-    kb, kh = float(ui_opts.get("bull_factor", 2.0)), float(ui_opts.get("bachelor_factor", 2.0))
-    # mask mAP50 of every output class: of the model, and for the rookery split groups - measured by
-    # tools/eval_groups.py on the labelled polygons grouped by area at the chosen factors
-    meta = {m.key: m.meta for m in pipe.models}
-    res["map50"] = {k: mt.get("val_mask_mAP50") for k, mt in meta.items()}
-    nmodel = None
-    if rookery and ui_opts.get("nfs_method", "morph") == "morph":
-        from auc_core import load_group_model, split_fur_seals_morph
-        nmodel = load_group_model(ui_opts.get("models_dir"), NFS_MORPH_MODEL)
-    names = ", ".join(rookery_names[:5]) + (" and %d more" % (len(rookery_names) - 5)
-                                            if len(rookery_names) > 5 else "")
-    n_rk = "%d polygon%s" % (len(rookery), "" if len(rookery) == 1 else "s")
-    if use_model:
-        from auc_core.harems import HAREM_MODEL
-        h = res.get("nfs_harem") or {}
-        where = ("the %d harem spots that the model %s found (%.0f m2 at confidence from %.2f%s; layer AUC NFS "
-                 "harem spots, which can be edited by hand and chosen as the rookery next time)"
-                 % (len(rookery), HAREM_MODEL, h.get("area_m2", 0), h.get("conf", 0),
-                    ", grown by %.1f m" % h["grow_m"] if h.get("grow_m") else ""))
-    elif harem_layer:
-        where = "the harem spots of layer %s (%s)" % (harem_layer, n_rk)
-    else:
-        where = "%s (%s)" % (names, n_rk)
-    f = lambda v: "%.2f" % v if v is not None else "-"
-    if rookery and nmodel:
-        em = float(ui_opts.get("nfs_tn_edge_m", UI_DEFAULTS["nfs_tn_edge_m"]))
-        al = float(ui_opts.get("nfs_tn_alone_m", UI_DEFAULTS["nfs_tn_alone_m"]))
-        thr = split_fur_seals_morph(res, rookery, nmodel, upm, em, al)
-        v = nmodel.get("leave_one_survey_out") or {}
-        if thr and thr["bull_inside"] is not None:
-            res["split_note"] = (
-                "Fur seals split by %s by the body outline morphometry: size = length^0.8 x largest "
-                "width^1.2, relative to the fur seals in the rookery (median area %s m2). Inside - TF (bulls) from "
-                "%.2f x, the rest F (females); outside - bull-sized from %.2f x: TF (territorial bulls, the "
-                "observer's TN) if the rookery edge is closer than %.1f m and no fur seal closer than %.1f m (%d), "
-                "else AN; the smaller ones Bch. The rule %s.json was fitted on the observer's counts (each survey "
-                "predicted by the others: macro-F1 %s, count error %s)."
-                % (where, f(thr["median_m2"]), thr["bull_inside"],
-                   thr["bull_outside"], em, al, thr["bulls_outside"], NFS_MORPH_MODEL, v.get("macro_f1", "-"),
-                   v.get("count_error", "-")))
-        elif thr:
-            res["split_note"] = ("Fur seals split by %s by the body outline morphometry and the placement - the model "
-                                 "%s.json: TF, F, AN, Bch." % (where, NFS_MORPH_MODEL))
-        else:
-            res["split_note"] = "No fur seal adult measured: fur seal adults are not split."
-    elif rookery:
-        res["map50"].update(group_map50(meta.get("nfs_adult"), kb, kh))
-        thr = split_fur_seals(res, rookery, kb, kh)
-        res["split_note"] = ("Fur seals split by %s, body area vs the median in the rookery "
-                             "(%s m2): inside - bulls from %.1f x (%s m2), the rest females; outside - bachelors "
-                             "from %.1f x (%s m2), the rest juveniles."
-                             % (where, f(thr["median_m2"]),
-                                kb, f(thr["bull_m2"]), kh, f(thr["bachelor_m2"])))
-        if ui_opts.get("nfs_method", "morph") == "morph":
-            res["split_note"] = ("The model %s.json is not in the models folder: body area thresholds used. "
-                                 % NFS_MORPH_MODEL) + res["split_note"]
-    elif use_model:
-        res["split_note"] = (res.get("nfs_harem") or {}).get("note") or (
-            "The harem model found no fur seal harem spots: fur seal adults are not split into bulls / females / "
-            "bachelors.")
-    elif split:
-        res["split_note"] = ("The chosen rookery polygon was not found in the chunk: fur seal adults are not "
-                             "split into bulls / females / bachelors.")
-    if use_model and rookery and (res.get("nfs_harem") or {}).get("note") and res.get("split_note"):
-        res["split_note"] = res["nfs_harem"]["note"] + " " + res["split_note"]
+    st0 = res["stats"]
+    if st0.get("pups_dropped") or st0.get("pups_to_ssl"):
+        same, near = float(params.get("pup_same_pct", 0) or 0), float(params.get("pup_ssl_near_m", 0) or 0)
+        res["pup_note"] = "A pup next to sea lions is a sea lion pup: " + "; ".join(
+            ["%d fur seal pup points lying on a sea lion pup (outlines overlapping more than %.0f%% of the smaller: "
+             "one animal, two points) dropped" % (st0.get("pups_dropped", 0), same) if same > 0 else
+             "fur seal pup points lying on a sea lion pup are not dropped (setting off), so such a pup may be counted "
+             "twice"] +
+            (["%d fur seal pups whose nearest adult is a sea lion closer than %.2f m counted as sea lion pups"
+              % (st0.get("pups_to_ssl", 0), near)] if near > 0 else [])) + "."
     res["survey_date"] = day.isoformat() if day else None
     res["survey_date_from"] = day_src
     res["ssl_season"] = season
@@ -319,6 +261,90 @@ def run_on_chunk(chunk, pipe, params, ui_opts, progress=None, log=print, folder=
     if ssl_split and not smodel and ui_opts.get("ssl_method", "morph") == "morph" and res.get("ssl_split_note"):
         res["ssl_split_note"] = ("The model %s.json is not in the models folder: body area thresholds used. "
                                  % SSL_MORPH_MODEL) + res["ssl_split_note"]
+    # fur seal harem spots of the model, by the user's rules: no fur seal harem inside a sea lion harem (overlapping
+    # one is fine), and a harem is not one animal (fewer than nfs_harem_min_adults fur seal adults -> not a harem)
+    if harem and harem.get("rings"):
+        from auc_core.harems import filter_spots
+        filter_spots(harem, res.get("ssl_harem_rings") or [],
+                     [(a["x"], a["y"]) for a in res["animals"] if a["cls"] == "nfs_adult"],
+                     int(ui_opts.get("nfs_harem_min_adults", UI_DEFAULTS["nfs_harem_min_adults"])),
+                     float(ui_opts.get("nfs_harem_in_ssl_pct", UI_DEFAULTS["nfs_harem_in_ssl_pct"])) / 100.0)
+    if harem:
+        res["nfs_harem"] = {k: v for k, v in harem.items() if k not in ("rings", "mask", "grid")}
+        if harem.get("rings"):
+            rookery = harem["rings"]
+            res["nfs_harem_rings"] = rookery
+    from auc_core import group_map50, split_fur_seals
+    kb, kh = float(ui_opts.get("bull_factor", 2.0)), float(ui_opts.get("bachelor_factor", 2.0))
+    # mask mAP50 of every output class: of the model, and for the rookery split groups - measured by
+    # tools/eval_groups.py on the labelled polygons grouped by area at the chosen factors
+    meta = {m.key: m.meta for m in pipe.models}
+    res["map50"] = {k: mt.get("val_mask_mAP50") for k, mt in meta.items()}
+    nmodel = None
+    if rookery and ui_opts.get("nfs_method", "morph") == "morph":
+        from auc_core import load_group_model, split_fur_seals_morph
+        nmodel = load_group_model(ui_opts.get("models_dir"), NFS_MORPH_MODEL)
+    names = ", ".join(rookery_names[:5]) + (" and %d more" % (len(rookery_names) - 5)
+                                            if len(rookery_names) > 5 else "")
+    n_rk = "%d polygon%s" % (len(rookery), "" if len(rookery) == 1 else "s")
+    if use_model:
+        from auc_core.harems import HAREM_MODEL
+        h = res.get("nfs_harem") or {}
+        where = ("the %d harem spots that the model %s found (%.0f m2 at confidence from %.2f%s%s%s; layer AUC NFS "
+                 "harem spots, which can be edited by hand and chosen as the rookery next time)"
+                 % (len(rookery), HAREM_MODEL, h.get("area_m2", 0), h.get("conf", 0),
+                    ", grown by %.1f m" % h["grow_m"] if h.get("grow_m") else "",
+                    "; %d spots with more than %.0f%% of the area inside the sea lion harems dropped"
+                    % (h["spots_in_ssl_harems"], 100 * h.get("in_ssl", 0)) if h.get("spots_in_ssl_harems") else "",
+                    "; %d spots with fewer than %d fur seal adults dropped" % (h["spots_few_animals"],
+                                                                               h["min_animals"])
+                    if h.get("spots_few_animals") else ""))
+    elif harem_layer:
+        where = "the harem spots of layer %s (%s)" % (harem_layer, n_rk)
+    else:
+        where = "%s (%s)" % (names, n_rk)
+    f = lambda v: "%.2f" % v if v is not None else "-"
+    if rookery and nmodel:
+        em = float(ui_opts.get("nfs_tn_edge_m", UI_DEFAULTS["nfs_tn_edge_m"]))
+        al = float(ui_opts.get("nfs_tn_alone_m", UI_DEFAULTS["nfs_tn_alone_m"]))
+        thr = split_fur_seals_morph(res, rookery, nmodel, upm, em, al)
+        v = nmodel.get("leave_one_survey_out") or {}
+        if thr and thr["bull_inside"] is not None:
+            res["split_note"] = (
+                "Fur seals split by %s by the body outline morphometry: size = length^0.8 x largest "
+                "width^1.2, relative to the fur seals in the rookery (median area %s m2). Inside - TF (bulls) from "
+                "%.2f x, the rest F (females); outside - bull-sized from %.2f x: TF (territorial bulls, the "
+                "observer's TN) if the rookery edge is closer than %.1f m and no fur seal closer than %.1f m (%d), "
+                "else AN; the smaller ones Bch. The rule %s.json was fitted on the observer's counts (each survey "
+                "predicted by the others: macro-F1 %s, count error %s)."
+                % (where, f(thr["median_m2"]), thr["bull_inside"],
+                   thr["bull_outside"], em, al, thr["bulls_outside"], NFS_MORPH_MODEL, v.get("macro_f1", "-"),
+                   v.get("count_error", "-")))
+        elif thr:
+            res["split_note"] = ("Fur seals split by %s by the body outline morphometry and the placement - the model "
+                                 "%s.json: TF, F, AN, Bch." % (where, NFS_MORPH_MODEL))
+        else:
+            res["split_note"] = "No fur seal adult measured: fur seal adults are not split."
+    elif rookery:
+        res["map50"].update(group_map50(meta.get("nfs_adult"), kb, kh))
+        thr = split_fur_seals(res, rookery, kb, kh)
+        res["split_note"] = ("Fur seals split by %s, body area vs the median in the rookery "
+                             "(%s m2): inside - bulls from %.1f x (%s m2), the rest females; outside - bachelors "
+                             "from %.1f x (%s m2), the rest juveniles."
+                             % (where, f(thr["median_m2"]),
+                                kb, f(thr["bull_m2"]), kh, f(thr["bachelor_m2"])))
+        if ui_opts.get("nfs_method", "morph") == "morph":
+            res["split_note"] = ("The model %s.json is not in the models folder: body area thresholds used. "
+                                 % NFS_MORPH_MODEL) + res["split_note"]
+    elif use_model:
+        res["split_note"] = (res.get("nfs_harem") or {}).get("note") or (
+            "The harem model found no fur seal harem spots: fur seal adults are not split into bulls / females / "
+            "bachelors.")
+    elif split:
+        res["split_note"] = ("The chosen rookery polygon was not found in the chunk: fur seal adults are not "
+                             "split into bulls / females / bachelors.")
+    if use_model and rookery and (res.get("nfs_harem") or {}).get("note") and res.get("split_note"):
+        res["split_note"] = res["nfs_harem"]["note"] + " " + res["split_note"]
     # observer's manual count in the model hexagons, or a whole count -> accuracy of the automatic count, per
     # count object (fur seal adults; sea lion adults and juveniles; sea lion pups) and per class
     res["manual_checks"], res["manual_notes"] = [], []
@@ -586,7 +612,7 @@ def _write_results(chunk, crs, res, params, ui_opts, folder=None, doc_path=None)
                    "crs": crs.name if crs is not None else None, "layers": res["layers"], "counts": res["counts"],
                    "mask_mAP50": res.get("map50"), "params": params, "ui": ui_opts, "rookery_split": res.get("split_note"),
                    "nfs_harem_spots": res.get("nfs_harem"),
-                   "sea_lion_split": res.get("ssl_split_note"), "survey_date": res.get("survey_date"),
+                   "pups": res.get("pup_note"), "sea_lion_split": res.get("ssl_split_note"), "survey_date": res.get("survey_date"),
                    "survey_date_from": res.get("survey_date_from"), "sea_lion_season": res.get("ssl_season"),
                    "manual_check": [{k: v for k, v in mc.items() if k != "rows"}
                                     for mc in res.get("manual_checks") or []],
@@ -630,7 +656,7 @@ def _finish(res, dev_txt):
     checks = res.get("manual_checks") or []
     files_txt = FILES_TXT + (", %s - manual and automatic count per hexagon (or the whole count) and per class"
                              % ", ".join(_check_file(mc) for mc in checks) if checks else "")
-    note = "\n\n".join(n for n in (res.get("ssl_split_note"), res.get("split_note")) if n)
+    note = "\n\n".join(n for n in (res.get("pup_note"), res.get("ssl_split_note"), res.get("split_note")) if n)
     if st.get("gpu_fallback"):
         time_txt += ". " + st["gpu_fallback"]
     full = {k: n for k, n in (st.get("windows_full") or {}).items() if n}
@@ -661,7 +687,7 @@ def _result_html(res, files_txt, time_txt, xr):
         % (tuple(COLOR[k]) + (escape(CODE[k]), escape(LABEL[k]), counts[k], _map_txt(mp.get(k))))
         for k in OUTPUT_KEYS if k in counts)
     rows += "<tr><td><b>Total</b></td><td align='right'>&nbsp;&nbsp;<b>%d</b></td></tr>" % sum(counts.values())
-    for note in (res.get("ssl_split_note"), res.get("split_note")):
+    for note in (res.get("pup_note"), res.get("ssl_split_note"), res.get("split_note")):
         if note:
             warn = any(w in note for w in ("not found", "No sea lion pups", "not exact", "cannot tell", "unknown",
                                            "not searched", "found no", "not in the models folder"))
@@ -807,6 +833,24 @@ def show_dialog():
     sp_hg.setSpecialValueText("off")
     sp_hg.setToolTip("The spots found by the model are grown outwards by this before the split (0 = as found).")
     f_snfs.addRow("Harem spots (model) - grow outwards by:", sp_hg)
+    sp_hn = QtWidgets.QSpinBox()
+    sp_hn.setRange(0, 20)
+    sp_hn.setValue(int(o["nfs_harem_min_adults"]))
+    sp_hn.setSpecialValueText("off")
+    sp_hn.setToolTip("A harem is not one animal: a spot of the model with fewer fur seal adults inside (by their\n"
+                     "centres) is dropped. Fur seal harems may have no pups, so only adults count.")
+    f_snfs.addRow("Harem spots (model) - at least this many fur seal adults:", sp_hn)
+    sp_hi = QtWidgets.QSpinBox()
+    sp_hi.setRange(0, 100)
+    sp_hi.setSingleStep(5)
+    sp_hi.setSuffix(" % of its area")
+    sp_hi.setValue(int(o["nfs_harem_in_ssl_pct"]))
+    sp_hi.setSpecialValueText("off")
+    sp_hi.setToolTip("No fur seal harem inside a sea lion harem, though the two may overlap: a spot of the model\n"
+                     "with more than this share of its area inside the sea lion harems (layer AUC SSL harems) is\n"
+                     "dropped; one that overlaps them less is kept whole. The sea lion harems are outlined when\n"
+                     "the sea lion adults and pups are counted and split, before the harems break up.")
+    f_snfs.addRow("Harem spots (model) - dropped if inside sea lion harems more than:", sp_hi)
     ed_hu = date_edit(o["nfs_harem_until"])
     ed_hu.setToolTip("Fur seal harems last until this day: on later surveys the model does not look for harem\n"
                      "spots and fur seal adults are not split (a polygon or layer chosen by hand is still used).")
@@ -1015,6 +1059,26 @@ def show_dialog():
                         "pup and a fur seal). Above this box overlap (IoU) only the more confident class is kept.\n"
                         "A pup lying next to its mother overlaps much less. 0 = off.")
     f_sall.addRow("Same animal in two classes, IoU:", sp_cross)
+    sp_pn = dspin(0.0, 5.0, 0.25, 2, o["pup_ssl_near_m"])
+    sp_pn.setSuffix(" m")
+    sp_pn.setSpecialValueText("off")
+    sp_pn.setToolTip("A pup next to sea lions is a sea lion pup: a fur seal pup whose nearest adult is a sea lion\n"
+                     "closer than this is counted as a sea lion pup. On the observer's 2026 counts, at 1 m: 40 % of\n"
+                     "the sea lion pups taken only by the fur seal pup model, and 0.5 % of the fur seal pups;\n"
+                     "at 1.5 m: 49 % and 1.3 %. Needs both pup classes ticked.")
+    f_sall.addRow("Fur seal pup next to a sea lion is a sea lion pup, within:", sp_pn)
+    sp_po = QtWidgets.QSpinBox()
+    sp_po.setRange(0, 100)
+    sp_po.setSingleStep(5)
+    sp_po.setSuffix(" % of the smaller")
+    sp_po.setValue(int(o["pup_same_pct"]))
+    sp_po.setSpecialValueText("off")
+    sp_po.setToolTip("A fur seal pup whose mask outline overlaps a found sea lion pup by more than this is the\n"
+                     "same animal with two points: the fur seal pup point is dropped. On the observer's 2026 counts\n"
+                     "389 of 399 such pups were sea lion pups and none of 126 on the fur seal pup count was a fur\n"
+                     "seal pup; almost no pair overlapped by 5-30 %. Needs both pup classes ticked. Off: such a pup\n"
+                     "is counted twice (as a sea lion pup if the rule below makes it one).")
+    f_sall.addRow("Fur seal pup on a sea lion pup is dropped, outlines overlapping more than:", sp_po)
     sl_win = QtWidgets.QSlider(QtCore.Qt.Horizontal)
     sl_win.setRange(25, 100)
     sl_win.setSingleStep(5)
@@ -1242,7 +1306,7 @@ def show_dialog():
         g_rk.setVisible(nfs_adults())
         hmeta = harem_model_meta(d)
         cmb_rk.model().item(1).setEnabled(bool(hmeta))
-        for w in (sp_hc, sp_hg, ed_hu):
+        for w in (sp_hc, sp_hg, sp_hn, sp_hi, ed_hu):
             w.setEnabled(cmb_rk.currentData() == HAREM_CHOICE)
         how = ("by the body outline morphometry and the placement (tab Settings): TF bulls - in the rookery, and the "
                "lone ones by its edge (TN), F females, AN, Bch" if cmb_nm.currentData() == "morph" else
@@ -1264,11 +1328,15 @@ def show_dialog():
                 lb_rk.setText(
                     "The model finds the harem spots on the orthomosaic at 10 cm/px (confidence from %.2f%s; on "
                     "other surveys it found %s%% of the spots' area, %s%% of what it found was right) and saves them "
-                    "as the layer %s. Edit the spots by hand if needed and choose that layer here next time. Fur "
-                    "seal adults are split against the spots %s.%s"
+                    "as the layer %s. Edit the spots by hand if needed and choose that layer here next time.%s%s "
+                    "Fur seal adults are split against the spots %s.%s"
                     % (sp_hc.value(), ", grown by %.1f m" % sp_hg.value() if sp_hg.value() else "",
                        int(round(100 * chk.get("recall", 0))) if chk else "-",
-                       int(round(100 * chk.get("precision", 0))) if chk else "-", HAREM_LAYER, how,
+                       int(round(100 * chk.get("precision", 0))) if chk else "-", HAREM_LAYER,
+                       " No fur seal harem inside a sea lion harem (they may overlap): a spot with more than %d%% "
+                       "of its area inside one is dropped." % sp_hi.value() if sp_hi.value() else "",
+                       " A spot with fewer than %d fur seal adults is not a harem." % sp_hn.value()
+                       if sp_hn.value() else "", how,
                        "" if hp else " <span style='color:#b04000'>Survey date not found: the spots are searched "
                                      "anyway.</span>"))
         elif cmb_rk.currentData() in [c[0] for c in hlayers]:
@@ -1374,6 +1442,8 @@ def show_dialog():
         w.dateChanged.connect(refresh)
     sp_hc.valueChanged.connect(refresh)
     sp_hg.valueChanged.connect(refresh)
+    sp_hn.valueChanged.connect(refresh)
+    sp_hi.valueChanged.connect(refresh)
     for k in auc.SPECIES_KEYS:
         cb_cls[k].toggled.connect(refresh)
 
@@ -1387,8 +1457,9 @@ def show_dialog():
                      (sp_sa, "ssl_subadult_factor"), (sp_fm, "ssl_female_m"), (sp_pt, "ssl_pup_touch_m"),
                      (sp_ht, "ssl_harem_touch_m"), (sp_hb, "ssl_harem_buffer_m"),
                      (sp_tm, "ssl_territory_m"), (sp_tp, "ssl_territory_pup_m"), (sp_gsd, "tile_gsd_mm"),
-                     (sp_cross, "cross_iou"), (sp_thr, "threads"), (sp_te, "nfs_tn_edge_m"),
-                     (sp_ta, "nfs_tn_alone_m"), (sp_hc, "nfs_harem_conf"), (sp_hg, "nfs_harem_grow_m")):
+                     (sp_cross, "cross_iou"), (sp_pn, "pup_ssl_near_m"), (sp_po, "pup_same_pct"), (sp_thr, "threads"), (sp_te, "nfs_tn_edge_m"),
+                     (sp_ta, "nfs_tn_alone_m"), (sp_hc, "nfs_harem_conf"), (sp_hg, "nfs_harem_grow_m"),
+                     (sp_hn, "nfs_harem_min_adults"), (sp_hi, "nfs_harem_in_ssl_pct")):
             w.setValue(d[k])
         sl_win.setValue(int(d["window_pct"]))
         cb_ssl.setChecked(bool(d["ssl_split"]))
@@ -1416,7 +1487,7 @@ def show_dialog():
         return
     classes = [k for k in auc.SPECIES_KEYS if cb_cls[k].isChecked() and cb_cls[k].isEnabled()]
     o.update(models_dir=ed_dir.text(), classes=",".join(classes), tile_gsd_mm=sp_gsd.value(),
-             cross_iou=sp_cross.value(), device=cmb_dev.currentData(), gpu_id=gpu_sel["id"], ov_device=gpu_sel["ov"],
+             cross_iou=sp_cross.value(), pup_ssl_near_m=sp_pn.value(), pup_same_pct=sp_po.value(), device=cmb_dev.currentData(), gpu_id=gpu_sel["id"], ov_device=gpu_sel["ov"],
              threads=sp_thr.value(), only_selected=cb_sel.isChecked(),
              bull_factor=sp_bull.value(), bachelor_factor=sp_bach.value(), window_pct=sl_win.value(),
              work_dir=ed_work.text().strip(), ssl_split=cb_ssl.isChecked(), ssl_harem_m=sp_hm.value(),
@@ -1427,7 +1498,7 @@ def show_dialog():
              ssl_harem_touch_m=sp_ht.value(), ssl_harem_buffer_m=sp_hb.value(),
              ssl_method=cmb_sm.currentData(), nfs_method=cmb_nm.currentData(), nfs_tn_edge_m=sp_te.value(),
              nfs_tn_alone_m=sp_ta.value(), nfs_harem_conf=sp_hc.value(), nfs_harem_grow_m=sp_hg.value(),
-             nfs_harem_until=qmd(ed_hu))
+             nfs_harem_min_adults=sp_hn.value(), nfs_harem_in_ssl_pct=sp_hi.value(), nfs_harem_until=qmd(ed_hu))
     o["rookery"] = (cmb_rk.currentData() or "") if nfs_adults() else ""    # not saved: chosen anew each time
     for k in auc.SPECIES_KEYS:
         o["conf_" + k] = sp_conf[k].value()
