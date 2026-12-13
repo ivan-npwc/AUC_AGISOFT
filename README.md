@@ -21,14 +21,34 @@ A class without a model is disabled in the dialog and is not counted.
 > **Steller sea lion pup**. With the adults alone they are counted as one class, `SSL adult`: the dialog warns
 > under the list of classes, and the results say why.
 
-- How each model was trained, its accuracy and its limits: [Models and training](#models-and-training).
-- How fur seal adults are split into bulls, females, bachelors and juveniles, and what that needs:
-  [Fur seal age groups](#fur-seal-age-groups).
-- How sea lion adults are split into harem bulls, females, non-harem bulls and juveniles by the pups:
-  [Sea lion age groups](#sea-lion-age-groups).
-- How to make random model hexagons and the layers of a manual count:
-  [Model hexagons and count layers](#model-hexagons-and-count-layers).
-- How the error of the models and of a count is measured: [How the error is estimated](#how-the-error-is-estimated).
+**Contents**
+
+- [Installation (once)](#installation-once)
+  - [Which GPUs it was tested on](#which-gpus-it-was-tested-on)
+- [Running](#running)
+- [Results](#results)
+- [Check against the manual count](#check-against-the-manual-count)
+- [Survey conditions](#survey-conditions): shadows and fog, and what else lowers the count
+  - [The 2026 study](#the-2026-study)
+  - [What else lowers the count](#what-else-lowers-the-count)
+- [Model hexagons and count layers](#model-hexagons-and-count-layers): random model hexagons and the layers of a
+  manual count
+- [How the error is estimated](#how-the-error-is-estimated): the error of the models and of a count
+- [Speed (RTX 5080 Laptop, Core Ultra 9 275HX)](#speed-rtx-5080-laptop-core-ultra-9-275hx)
+- [Check on validation tiles (CPU, `--tile`)](#check-on-validation-tiles-cpu---tile)
+- [Models and training](#models-and-training): how each model was trained, its accuracy and its limits
+  - [Data](#data)
+  - [Training](#training)
+  - [Export and retraining](#export-and-retraining)
+  - [Limits of each model](#limits-of-each-model)
+- [Fur seal age groups](#fur-seal-age-groups): bulls, females, bachelors and juveniles, and what that needs
+  - [Mask mAP50 of each fur seal group](#mask-map50-of-each-fur-seal-group)
+- [Sea lion age groups](#sea-lion-age-groups): harem bulls, females, non-harem bulls and juveniles, by the pups
+  - [Where each group lies: the 2026 season study](#where-each-group-lies-the-2026-season-study)
+- [Fur seal harem spots](#fur-seal-harem-spots)
+- [Checking without Metashape](#checking-without-metashape)
+- [Layout](#layout)
+- [How it works](#how-it-works)
 
 ## Installation (once)
 
@@ -110,7 +130,7 @@ Metashape on **Python 3.9**, GPU **NVIDIA GeForce RTX 2070** (driver 572.60) nex
 | CPU Intel Core Ultra 9 275HX — build 3, or the CPU of any build | tested: all five models |
 | DirectML (`onnxruntime-directml` 1.24) — build 2 | tested on the same NVIDIA GPU only: the same results as on the CPU |
 | NVIDIA RTX 2070, DirectML (`onnxruntime-directml` 1.19, Python 3.9) — build 2 | tested: counts in Metashape |
-| NVIDIA RTX 2070, CUDA (`onnxruntime-gpu` 1.19, CUDA 12, Python 3.9) — build 1 | failed in the first version of the installer: it did not install the CUDA libraries, and every model ran on the CPU. Fixed, but **not tested again** yet |
+| NVIDIA RTX 2070, CUDA (`onnxruntime-gpu` 1.19, CUDA 12, Python 3.9) — build 1 | **not tested** |
 | AMD GPUs (Radeon, discrete or integrated) | **not tested**. They should run through DirectML (build 2) |
 | Intel GPUs (integrated Iris Xe / UHD / Arc graphics, discrete Arc) | **not tested**. They should run through DirectML (build 2) |
 | Other NVIDIA GPUs, older NVIDIA drivers, GPUs with little memory | **not tested** |
