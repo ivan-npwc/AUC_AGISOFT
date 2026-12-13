@@ -783,6 +783,8 @@ DEFAULTS = {
                                # smaller one is that sea lion pup again: dropped (0 = off)
     "pup_ssl_near_m": 1.0,     # a fur seal pup whose nearest adult is a sea lion this close is a sea lion pup
                                # (the user's rule; 0 = off)
+    "one_animal_pct": 50,      # one animal - one point (the user's rule): two points whose outlines overlap by
+                               # more than this % of the smaller one are one animal, one point dropped (0 = off)
     "self_iou": 0.7,           # one class: two boxes of one animal (also from the same window)
     "nest_iom": 0.8,           # one class: a box lying mostly inside another (part of an animal, or one box
                                # over two animals) - intersection / smaller area above this; 0 = off
@@ -1242,19 +1244,115 @@ def _nearest_within(q, ref, r):
     return dist, idx
 
 
-def _outline_overlap(p, q, px=0.01):
-    """Intersection / the smaller area of two outlines (metres), rasterised at 1 cm."""
+def _outline_inter(p, q, px=0.01):
+    """(intersection, area of p, area of q) of two outlines (metres), rasterised at 1 cm, in px."""
     import cv2
     lo = np.minimum(p.min(0), q.min(0))
     hi = np.maximum(p.max(0), q.max(0))
     w, h = (np.ceil((hi - lo) / px) + 2).astype(int)
     if w * h > 4e6:
-        return 0.0
+        return 0.0, 1.0, 1.0
     a = np.zeros((h, w), np.uint8)
     b = np.zeros((h, w), np.uint8)
     cv2.fillPoly(a, [np.round((p - lo) / px).astype(np.int32)], 1)
     cv2.fillPoly(b, [np.round((q - lo) / px).astype(np.int32)], 1)
-    return float((a & b).sum()) / max(1.0, float(min(a.sum(), b.sum())))
+    return float((a & b).sum()), max(1.0, float(a.sum())), max(1.0, float(b.sum()))
+
+
+def _outline_overlap(p, q, px=0.01):
+    """Intersection / the smaller area of two outlines (metres), rasterised at 1 cm."""
+    i, sa, sb = _outline_inter(p, q, px)
+    return i / min(sa, sb)
+
+
+PUP_TOO_BIG = 1.8      # a pup outline larger than this x the median pup outline of the count is not a pup
+WEAK_ADULT = 0.5       # an adult point less confident than this x the pup point on it is not an adult under the pup
+
+
+def one_point(animals, counts, units_per_m=(1.0, 1.0), same_iom=0.5, pup_big=PUP_TOO_BIG):
+    """The user's rule: one animal - one point. After all the other merges (box overlaps, block seams, pups of the
+    two species), two points whose mask outlines overlap by more than same_iom of the smaller outline (0 = off)
+    are one animal:
+    - a pup and an adult: if the pup covers no more than same_iom of the adult outline and the adult point is at
+      least WEAK_ADULT x as confident as the pup point, the pup lies on an adult - two animals, both kept (a weaker
+      adult point there is the adult model's second take of the pup, often an outline a bit wider than the pup).
+      Otherwise one animal: a pup if the pup outline is pup-sized (at most pup_big x the median outline of that pup
+      class in this count), so the adult point is dropped; else a young seal that the pup model took too, so the
+      pup point is dropped;
+    - any other two points, of one class or two: the less confident one is dropped.
+    On the 24 July 2026 count (all four classes, fur seal adults from confidence 0.05, observer's 31 540 fur seal
+    pups) 1 588 of 48 339 points were dropped: 1 050 pup points on young fur seals in the surf and on the beach
+    (pup outlines 0.12-0.33 m2; the pups the observer marked are 0.04-0.11 m2), 330 second points of one fur seal
+    from the adult model, 169 adult points on fur seal pups; 4 dropped pup points lay on an observer's pup, the pup
+    precision rose from 0.889 to 0.919 at the same recall (0.900). 42 pairs stay as pups lying on adults. On the
+    observer's adult counts in hexagons (25 and 20 June, confidence 0.05) the fur seal adult F1 rose from 0.935 to
+    0.945 and stayed 0.965-0.966.
+    Changes animals and counts in place; returns {"one_animal_dropped": n, "one_animal": {what: n}}."""
+    import cv2
+    out = {"one_animal_dropped": 0, "one_animal": {}}
+    if same_iom <= 0 or len(animals) < 2:
+        return out
+    s = np.array([float(units_per_m[0]), float(units_per_m[1])])
+    idx, polys = [], []
+    for i, a in enumerate(animals):
+        o = a.get("outline")
+        if o is not None and len(o) >= 3:
+            idx.append(i)
+            polys.append(np.asarray(o, float) / s)
+    if len(idx) < 2:
+        return out
+    lo = np.array([p.min(0) for p in polys])
+    hi = np.array([p.max(0) for p in polys])
+    # m2; shifted to the outline's corner first: float32 of absolute coordinates (degrees / m) is too coarse
+    area = np.array([abs(float(cv2.contourArea((p - lo[k]).astype(np.float32)))) for k, p in enumerate(polys)])
+    med = {}
+    for c in ("nfs_pup", "ssl_pup"):
+        v = [area[k] for k, i in enumerate(idx) if animals[i]["cls"] == c]
+        if len(v) >= 10:
+            med[c] = float(np.median(v))
+    G = 2.0
+    cells = {}
+    for k, c in enumerate(np.floor((lo + hi) / 2 / G).astype(np.int64)):
+        cells.setdefault((c[0], c[1]), []).append(k)
+    pairs = []
+    for k, c in enumerate(np.floor((lo + hi) / 2 / G).astype(np.int64)):
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j in cells.get((c[0] + dx, c[1] + dy), ()):
+                    if j <= k or (lo[k] >= hi[j]).any() or (lo[j] >= hi[k]).any():
+                        continue
+                    inter, sa, sb = _outline_inter(polys[k], polys[j])
+                    if inter > same_iom * min(sa, sb):
+                        pairs.append((inter / min(sa, sb), k, j, inter, sa, sb))
+    pairs.sort(key=lambda t: -t[0])
+    drop, why = set(), {}
+    for _, k, j, inter, sa, sb in pairs:
+        if k in drop or j in drop:
+            continue
+        ck, cj = animals[idx[k]]["cls"], animals[idx[j]]["cls"]
+        pk, pj = ck.endswith("pup"), cj.endswith("pup")
+        if pk != pj:
+            pu, ad, s_pu, s_ad = (k, j, sa, sb) if pk else (j, k, sb, sa)
+            cp = animals[idx[pu]]["cls"]
+            if inter <= same_iom * s_ad and animals[idx[ad]]["conf"] >= WEAK_ADULT * animals[idx[pu]]["conf"]:
+                continue                                  # a pup lying on an adult: two animals
+            if cp in med and area[pu] > pup_big * med[cp]:
+                d, w = pu, "%s point on a young seal (%s too)" % (cp, animals[idx[ad]]["cls"])
+            else:
+                d, w = ad, "%s point on a %s" % (animals[idx[ad]]["cls"], cp)
+        else:
+            d = k if animals[idx[k]]["conf"] < animals[idx[j]]["conf"] else j
+            w = "%s twice" % ck if ck == cj else "%s and %s" % tuple(sorted((ck, cj)))
+        drop.add(d)
+        why[w] = why.get(w, 0) + 1
+    if drop:
+        gone = set(idx[d] for d in drop)
+        for i in gone:
+            counts[animals[i]["cls"]] -= 1
+        animals[:] = [a for i, a in enumerate(animals) if i not in gone]
+    out["one_animal_dropped"] = len(drop)
+    out["one_animal"] = dict(sorted(why.items(), key=lambda t: -t[1]))
+    return out
 
 
 def pup_species(animals, counts, units_per_m=(1.0, 1.0), near_m=1.0, same_iom=PUP_SAME_IOM):
@@ -1530,6 +1628,7 @@ class AucPipeline(object):
         animals = self._merge_seams(animals, counts, stats)
         stats.update(pup_species(animals, counts, units_per_m, float(p.get("pup_ssl_near_m", 0) or 0),
                                  float(p.get("pup_same_pct", 0) or 0) / 100.0))
+        stats.update(one_point(animals, counts, units_per_m, float(p.get("one_animal_pct", 0) or 0) / 100.0))
         stats["devices"] = {m.key: m.device for m in self.models}    # a GPU may have failed while counting
         stats["gpu_fallback"] = self.gpu_fallback()
         stats["t_total_s"] = time.time() - t0

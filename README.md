@@ -242,6 +242,24 @@ Tab **Settings**, all classes:
     1 m it took 63 of the 158 sea lion pups found only by the fur seal pup model, and 20 of the 4 396 fur seal
     pups (0.5 %). At 1.5 m: 78 of 158 and 59 (1.3 %).
   The results say how many pups each part moved.
+- **One animal - one point: two points are one animal, outlines overlapping more than** (default 50 % of the
+  smaller outline; 0 = off). The user's rule: one animal has one point. After all the rules above, two points of
+  any classes whose mask outlines overlap more than this are one animal:
+  - a pup and an adult: if the pup covers no more than this share of the adult outline and the adult point is at
+    least half as confident as the pup point, the pup lies on an adult and both points stay. Otherwise it is one
+    animal: a pup-sized pup outline (up to 1.8 × the median pup outline of the count) keeps the pup point; a larger
+    one is a young seal that the pup model took too, and the adult point stays;
+  - any other two points (one fur seal found twice by the adult model, a fur seal point on a sea lion): the more
+    confident point stays.
+
+  On the fur seal pup count of 24 July (all four classes, fur seal adults from confidence 0.05) the rule dropped
+  1 588 of 48 339 points: 1 050 pup points on young fur seals in the surf and on the beach (their pup outlines are
+  0.12–0.33 m², the pups the observer marked 0.04–0.11 m²), 330 second points of one fur seal and 169 adult points
+  on fur seal pups. Only 4 of the dropped pup points lay on an observer's pup: the pup precision rose from 0.889 to
+  0.919 at the same recall (0.900). 42 pairs stayed as pups lying on adults. On the observer's adult counts in the
+  hexagons of 25 and 20 June (same confidence) the fur seal adult F1 rose from 0.935 to 0.945 and stayed
+  0.965–0.966. At the default fur seal confidence (0.35) there are few such pairs (7 and 4 points on those
+  surveys). The results say how many points were dropped and of what kind.
 - **Prediction window** (slider, 25–100 %): the part of the model input filled with the orthomosaic, the rest is
   padded grey. A model returns at most 1000 (fur seals) / 500 (sea lions) animals per window; in a very dense
   colony a full window (24.6 m) can hold more and the extra animals are lost. The results say how many windows hit
@@ -257,6 +275,10 @@ Tab **Count**, continued:
   laptop the NVIDIA GPU is 0 here, although the Windows Task Manager shows it as GPU 1. If a GPU was chosen but a
   model could not start on it, the plugin asks before counting on the CPU.
 - **only inside selected polygons**: count only inside the selected polygon shapes.
+- **check the survey conditions: shadows, fog / haze** (on by default): after the count, the plugin looks for
+  shadows and fog / haze where the animals lie, warns when they are large and outlines them in layers (see
+  [Survey conditions](#survey-conditions)). It costs one more export of the orthomosaic at 20 cm/px, a few
+  seconds.
 - **Also count in other projects of the working folder**: when ticked, a list of the project folders of the
   working folder appears. The default working folder is the one above the open project's folder, e.g.
   `H:\NFS_DB\2026_138_OPP`; it can be changed with **…**. Each folder holds one survey, and its project is
@@ -272,7 +294,8 @@ Tab **Count**, continued:
   - the open project, if ticked, is counted but not saved, as in a normal run.
 
   At the end a table of all projects is shown and written as `AUC_projects_<date_time>.csv` into the working
-  folder: the counts and, where there is a manual count, its check (see below). **Stop** finishes the current
+  folder: the counts, the survey conditions (`shadow_pct`, `animals_in_shadow`, `fog_haze_pct`,
+  `animals_in_fog_haze`) and, where there is a manual count, its check (see below). **Stop** finishes the current
   project without saving it; the projects counted before it stay saved.
 
 ## Results
@@ -294,18 +317,22 @@ Tab **Count**, continued:
   is counted as `F`.
 - Polygon layer `AUC NFS harem spots <date time> (n=…)` (fur seals, when the model finds the harem spots): the
   spots, labelled `spot 1`, `spot 2`…; they can be edited by hand and chosen as the rookery of the next count.
+- Polygon layers `AUC shadows <date time> (n=…)` and `AUC fog - haze <date time> (n=…)`: only when the
+  [survey conditions](#survey-conditions) check warns. They outline the places to look through by eye.
 - Folder `<project>_auc\<date_time>\` (if the project is not saved: `C:\Users\<user>\AUC_results`; if its folder
   cannot be written: `C:\Users\<user>\AUC_results\<project>`):
   - `counts.csv`: number of animals per class (with its code), its mask mAP50 (see below) and the total;
   - `animals.csv`: every animal (id, class, code, x, y in the orthomosaic coordinate system, lon/lat WGS 84,
-    confidence, box length, body length and area);
+    confidence, box length, body length and area, and `conditions`: `shadow` or `fog / haze` when it lies in
+    such a cell);
   - `animals.kml`: points for Google Earth or a GIS, named by the code;
   - `outlines.json`: the mask outline of every animal (its id and class, the vertices in the orthomosaic
     coordinate system); the rules that need contact (a juvenile touching a pup) use them; `ssl_harems`: the
     harem outlines; `ssl_harem_buffers`: the outlines of their buffer; `nfs_harem_spots`: the fur seal harem
     spots the model found;
   - `run.json`: parameters, models, device and run time (`nfs_harem_spots`: how many spots, their area, the
-    threshold and the time); `summary.txt`: the final message;
+    threshold and the time; `conditions`: the areas of shadows and fog / haze, the animals in them, the rules);
+    `summary.txt`: the final message;
   - `manual_check_<object>.csv` (`nfs_adult`, `nfs_pup`, `ssl_adult`, `ssl_pup`): if the chunk has a manual
     count of that object (below), one row per hexagon (or one for the whole count) with the manual count by
     category, the automatic count by class, and the matched, missed and extra animals; then a table per class.
@@ -383,6 +410,83 @@ pups 127 / 111 (−12.6 %).
 On 20260620_085126 (run of 2026-12-08, fur seal adults not split, 30 hexagons) the manual count was 411 and the
 automatic one 398 (−3.2 %). Found 93.9 %, correct 97.0 %, F1 0.954. The number of matches is the same for any
 radius from 0.6 to 1.0 m.
+
+## Survey conditions
+
+Shadows and fog lower the count: the models miss animals there. With **check the survey conditions** on, the
+plugin finds such places after the count (`auc_core/conditions.py`):
+
+- **How.** It exports an overview of the orthomosaic at 20 cm/px (coarser for very large orthomosaics) and
+  measures it in 4 × 4 m cells near the animals found: the cells with animals and 2 cells (8 m) around them,
+  because an animal lost in a shadow leaves its cell empty.
+  - **Shadow**: a cell darker than 0.8 of the median brightness of the cells with animals and bluer than their
+    median blue share by 0.015 (shade is lit by the blue sky only). Sea-green water is left out.
+  - **Fog / haze**: a cell with animals whose brightness contrast (standard deviation / mean) is below 0.08: fog,
+    haze or dim light wash out the animals against the ground.
+- **When it warns.** Shadows: 5 % of the animals found (at least 20) lie in shadow cells, or shadows cover 10 %
+  of the area near the animals; only when sea lions are counted, as shadows do not lower the fur seal count.
+  Fog / haze: 20 % of the cells with animals (less did not lower the count of a survey, below). The warning
+  gives the share of the area, the number of animals there and what that costs. The layers `AUC shadows` and
+  `AUC fog - haze` outline the places; every animal in `animals.csv` gets its `conditions`. Without a warning the
+  result says the conditions are fine.
+- **What it means.** Look through the outlined places by eye and count the sea lions there by hand. For the next
+  flight: overcast light or a higher sun gives no deep shadows; fog and haze cannot be fixed afterwards.
+
+### The 2026 study
+
+All 104 orthomosaics of the 2026 season were measured. In 22 sea lion surveys with the observer's whole counts
+(93 000 adults, 71 000 pups) and 9 fur seal surveys with hexagon counts (7 800 adults), every observer point was
+matched to the AUC points of its class (within 1.2 m, pups 0.65 m) and placed in its cell:
+
+| Where the observer's animal lies | Sea lion pups found | Sea lion adults found | Fur seal adults found |
+| --- | --- | --- | --- |
+| shadow cells | 21 % (576) | 73 % (827) | 91 % (245) |
+| fog / haze cells | 60 % (3 791) | 96 % (5 040) | 78 % (574) |
+| the other cells | 71 % | 97 % | 91 % |
+
+- Within the same surveys the fog / haze cells lose 10 points of pups, 9 of fur seal adults and 3 of sea lion
+  adults; so it is the light, not the survey.
+- The AUC points there are still right: 96 % in fog / haze (98 % elsewhere); pups in shadows 85 %.
+- Fur seal adults showed no loss in shadows: the dark fur seals keep their contrast there. Few hexagons lay in
+  shadows, but the comparison with other days (below) agrees.
+- **Against the nearest days.** Every survey was also compared with the surveys of its series within 3 days, on
+  their common area (96 surveys; no observer needed). On the 16 surveys with a shadow warning AUC found 0.60 of
+  the sea lion pups and 0.88 of the adults of the nearest days, on the surveys without a warning 1.05 and 1.00.
+  In the shadow cells themselves it found about half of the pups of the days when they were sunlit; fur seal
+  adults there not fewer. Between days the sea lion pup count follows the share of the animals in shadow
+  (rank r = −0.71 on the morning fur seal surveys). Fog / haze in 10–20 % of the cells did not lower the count of
+  a survey (0.95 of the nearest days); in 20 % and more, 4 of the 5 surveys with an observer's count lost 8–17
+  points (sea lion pups on 18 June, 7 and 12 July, fur seal adults on 25 July; not 11 July).
+- Whole surveys:
+  - fog on 18 June 2026 (77 % of the cells with animals): sea lion pups found 71 %, two days later in clear light
+    86 %;
+  - dim haze on 7 July 2026 (28 %): 48 % of the pups, against 65 % that the season trend (below) gives for that
+    day;
+  - fog on 25 July 2026 (fur seals, 21 %): 84 % of the fur seal adults, against 88–96 % in June;
+  - morning shadows on 17 July 2026: 10 % of the animals found lie in them, along the cliff on the west beach.
+    There is no observer count for that day, but AUC found 0.27 of the sea lion pups and 0.53 of the adults of
+    15 and 18 July; fur seal adults 0.92.
+- The warnings of the 104 surveys of 2026 (31):
+  - shadows (18): the morning fur seal surveys in sun on 24, 26 June, 17, 18, 22, 28, 29 July, 3, 4, 9, 13,
+    15 August and two afternoon partial surveys (27, 30 July); the noon sea lion surveys on 3, 5, 8, 9 August;
+  - fog / haze (13): the sea lion surveys on 18 June, 7, 11, 12, 13, 29, 30, 31 July, 12, 13 August; the fur
+    seal surveys on 27 June, 25, 31 July.
+
+### What else lowers the count
+
+- **Season, for sea lion pups.** The share of pups found falls by about 0.9 points a day: 80 % on 20 June, 54 %
+  on 20 July (22 surveys). The image is not to blame: in July the pups swim (on 9–22 July the observer counted
+  6–11 % of the pups in the water, AUC found almost none of them: it was trained on pups on land), lie under and
+  between the adults, and gather in wet, black pods.
+- **Not RTK.** The surveys were flown without RTK (camera FC6310 / FC6310S, RTK flag 0) and without ground
+  control points. The orthomosaics of different days are shifted by 2 m (median), up to 5 m; the afternoon
+  partial surveys by 10–30 m. The count is not affected, but a polygon (rookery, hexagons) copied from another
+  survey's project may lie a few metres off: check it.
+- **Sharpness, ISO, time of day.** Once the season trend is taken out, the ISO, the sun height, the sharpness of
+  native-resolution crops and the orthomosaic pixel show no link with the share of pups or adults found
+  (|Spearman| at most 0.2, 22 surveys). Between days of a series the sun height does not follow the sea lion
+  count either (|r| at most 0.21), the shadows do. They matter through the shadows and the contrast, which the
+  check measures directly.
 
 ## Model hexagons and count layers
 
@@ -578,7 +682,9 @@ Common to all four:
 - **One animal, two models.** Each set is annotated for its own class only, so on a mixed haul-out one animal
   can be found by two models (a sea lion pup and a fur seal look alike). The **Same animal in two classes,
   IoU** rule keeps the more confident class; a fur seal pup on a sea lion pup is dropped, and a fur seal pup
-  next to sea lions becomes a sea lion pup (**Fur seal pup next to a sea lion is a sea lion pup**).
+  next to sea lions becomes a sea lion pup (**Fur seal pup next to a sea lion is a sea lion pup**). Points left on
+  one animal after that are merged by **One animal - one point**; a pup lying on an adult keeps both points, so
+  a few pairs where the adult model's outline is wider than the pup can stay.
 - **Dense colonies.** A window returns at most `max_det` animals: 500 sea lions or 1000 fur seals. In a denser
   colony, use a smaller **Prediction window**.
 - **Season.** Only summer surveys (June–August) were used for training.
@@ -593,8 +699,9 @@ Common to all four:
 - Mask mAP50 0.974, but mAP50-95 only 0.53: pup outlines are less exact than those of adults.
 - On the validation tiles it found 93 % of the pups, and 99 % of its points were correct.
 - Against the observer's full counts (see [Sea lion age groups](#sea-lion-age-groups)) it found 85 % of the
-  pups on 20 June, 76 % on 26 June and only 52 % on 9 July; 94–97 % of its points were correct. The pups it
-  misses, and why it misses more later in the season, have not been looked at yet.
+  pups on 20 June, 76 % on 26 June and only 52 % on 9 July; 94–97 % of its points were correct. Why it misses
+  more later in the season: see [Survey conditions](#survey-conditions) - in July the pups swim, lie under the
+  adults and in wet black pods.
 
 **`nfs_adult`**
 - Mask mAP50 0.983. The data have up to 210 animals in a tile.

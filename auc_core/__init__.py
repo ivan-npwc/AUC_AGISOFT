@@ -10,4 +10,4 @@ from .pipeline import (CODE, COLOR, DEFAULTS, GROUPS, LABEL, MODEL_FILE, OUTPUT_
                        SSL_GROUPS, SSL_SPLIT_KEYS, AucModel, AucPipeline, Cancelled, cuda_gpus, device_target,
                        group_map50, model_status, ort_info, resolve_device, split_fur_seals, split_sea_lions, ssl_season,
                        load_group_model, split_sea_lions_morph, split_fur_seals_morph, outline_shape,
-                       harem_outlines)
+                       harem_outlines, one_point, PUP_TOO_BIG)

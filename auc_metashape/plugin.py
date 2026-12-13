@@ -56,6 +56,7 @@ UI_DEFAULTS = {"models_dir": os.path.join(REPO, "models"), "only_selected": Fals
                "nfs_harem_in_ssl_pct": 50,   # ... a spot with more than this % of its area in sea lion harems is
                                              # inside them: dropped (user: no fur seal harem inside a sea lion one)
                "nfs_harem_until": "08-01",   # fur seal harems last until this day: no spots searched later
+               "check_conditions": True,     # shadows and fog / haze near the animals: warning and layers
                "ssl_rule": 5}     # version of the sea lion defaults: older remembered values are replaced
 SSL_RULE_KEYS = ("ssl_harem_m", "ssl_harem_pups", "ssl_bull_factor", "ssl_outside_factor", "ssl_juvenile_factor",
                  "ssl_territory_factor", "ssl_territory_m", "ssl_territory_pup_m", "ssl_subadult_factor",
@@ -149,8 +150,16 @@ def run_on_chunk(chunk, pipe, params, ui_opts, progress=None, log=print, folder=
         reader = MetashapeOrthoReader(chunk, tmp, upm)
         res = pipe.run(reader, (ortho.left, ortho.top, ortho.right, ortho.bottom), upm, region, progress)
         harem = _harem_spots(pipe, reader, ortho, upm, region, ui_opts, day, progress) if use_model else None
+        cond = None
+        if ui_opts.get("check_conditions", UI_DEFAULTS["check_conditions"]):
+            try:
+                cond = _conditions(reader, ortho, upm, region, res, progress)
+            except Exception as e:
+                log("AUC: survey conditions not checked: %s" % e)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    if cond is not None:
+        _conditions_result(res, cond)
     res["stats"].update(exports=reader.n_exports, t_export_s=round(reader.t_export, 1),
                         ortho_res_mm=round(raster_res_m(ortho) * 1000, 2),
                         gpu_fallback=pipe.gpu_fallback())     # the harem model too
@@ -166,6 +175,17 @@ def run_on_chunk(chunk, pipe, params, ui_opts, progress=None, log=print, folder=
              "twice"] +
             (["%d fur seal pups whose nearest adult is a sea lion closer than %.2f m counted as sea lion pups"
               % (st0.get("pups_to_ssl", 0), near)] if near > 0 else [])) + "."
+    if st0.get("one_animal_dropped"):
+        nm = {"ssl_adult": "sea lion adult", "ssl_pup": "sea lion pup", "nfs_adult": "fur seal adult",
+              "nfs_pup": "fur seal pup"}
+        what = []
+        for w, n in st0.get("one_animal", {}).items():
+            for k, v in nm.items():
+                w = w.replace(k, v)
+            what.append("%s %d" % (w, n))
+        res["one_note"] = ("One animal - one point: %d points dropped, where the mask outlines of two points overlapped "
+                           "by more than %.0f%% of the smaller (%s)."
+                           % (st0["one_animal_dropped"], float(params.get("one_animal_pct", 0) or 0), "; ".join(what)))
     res["survey_date"] = day.isoformat() if day else None
     res["survey_date_from"] = day_src
     res["ssl_season"] = season
@@ -399,6 +419,57 @@ def _harem_spots(pipe, reader, ortho, upm, region, ui_opts, day, progress=None):
     return h
 
 
+def _conditions(reader, ortho, upm, region, res, progress=None):
+    """Shadows and fog / haze near the animals found (auc_core.conditions), on an overview of the orthomosaic
+    (or of the selected polygons and 20 m around them). Returns the assess() dict with "origin" (left, top, rx, ry
+    of the overview in CRS units), or None without animals."""
+    import math
+    import numpy as np
+    from auc_core import conditions as cd
+    if not res["animals"]:
+        return None
+    if progress is not None:
+        progress("survey conditions", 0, 1, {})
+    ext = [ortho.left, ortho.top, ortho.right, ortho.bottom]
+    if region:
+        a = np.vstack(region)
+        mx, my = 20.0 * upm[0], 20.0 * upm[1]
+        ext = [max(ext[0], a[:, 0].min() - mx), min(ext[1], a[:, 1].max() + my),
+               min(ext[2], a[:, 0].max() + mx), max(ext[3], a[:, 1].min() - my)]
+    wm, hm = (ext[2] - ext[0]) / upm[0], (ext[1] - ext[3]) / upm[1]
+    px = cd.overview_px_m(wm, hm)
+    rx, ry = px * upm[0], px * upm[1]
+    img = reader._export_region(ext[0], ext[1], int(math.ceil(wm / px)), int(math.ceil(hm / px)), rx, ry)
+    pts = np.array([[(a["x"] - ext[0]) / rx, (ext[1] - a["y"]) / ry] for a in res["animals"]])
+    out = cd.assess(img[:, :, :3], img[:, :, 3] > 0, px, pts)
+    out["origin"] = (ext[0], ext[1], rx, ry)
+    return out
+
+
+def _conditions_result(res, cond):
+    """Survey conditions into the result: res["conditions"] (numbers, run.json), res["conditions_note"] (warning
+    or a short all-clear), res["conditions_rings"] (polygons of the layers, CRS) and every animal's "light"
+    ("shadow", "haze" or "")."""
+    from auc_core import conditions as cd
+    for a, s_, h_ in zip(res["animals"], cond["animals_shadow"], cond["animals_haze"]):
+        a["light"] = "shadow" if s_ else ("haze" if h_ else "")
+    s = cd.summary(cond)
+    warn = cd.warnings(s, sea_lions=any(a["cls"].startswith("ssl") for a in res["animals"]))
+    s["warnings"] = [k for k, _ in warn]
+    res["conditions"] = s
+    if warn:
+        res["conditions_note"] = "Survey conditions: " + " ".join(t for _, t in warn)
+    else:
+        res["conditions_note"] = ("Survey conditions checked: shadows %.1f%% of the area with animals, fog / haze "
+                                  "%.0f%% of the cells with animals - fine." % (100 * s["shadow_share"],
+                                                                                100 * s["haze_share"]))
+    left, top, rx, ry = cond["origin"]
+    rings = {}
+    for kind in s["warnings"]:       # a layer only for what the warning is about
+        rings[kind] = [[(left + u * rx, top - v * ry) for u, v in r] for r in cd.mask_rings(cond[kind], cond["cell_px"])]
+    res["conditions_rings"] = rings
+
+
 def harem_layers(chunk):
     """The harem spots layers that earlier counts saved (maybe edited by hand since), newest first:
     [(choice id "g:<key>", label, number of polygons)]."""
@@ -492,6 +563,29 @@ def _add_shapes(chunk, crs, res, ui_opts, stamp):
             except Exception:
                 sh.geometry = Metashape.Geometry.Polygon([vs])
         layers[rkey.replace("_rings", "s")] = g.label
+    # survey conditions: shadows and fog / haze near the animals, where the models miss animals
+    for kind, name, lab, color in (("shadow", "AUC shadows", "shadow", (90, 60, 255)),
+                                   ("haze", "AUC fog - haze", "fog / haze", (255, 210, 0))):
+        rings = (res.get("conditions_rings") or {}).get(kind) or []
+        if not rings:
+            continue
+        g = shapes.addGroup()
+        g.label = "%s %s (n=%d)" % (name, t, len(rings))
+        try:
+            g.color = color
+        except Exception:
+            pass
+        for i, ring in enumerate(rings, 1):
+            vs = [Metashape.Vector(v) for v in conv(ring)]
+            vs.append(vs[0])
+            sh = shapes.addShape()
+            sh.group = g
+            sh.label = "%s %d" % (lab, i)
+            try:
+                sh.geometry = Metashape.Geometry.Polygon(vs)
+            except Exception:
+                sh.geometry = Metashape.Geometry.Polygon([vs])
+        layers["conditions_" + kind] = g.label
     return layers
 
 
@@ -541,13 +635,14 @@ def _write_tables(folder, res, crs, title):
     with open(os.path.join(folder, "animals.csv"), "w", newline="", encoding="utf-8-sig") as f:
         wr = csv.writer(f, delimiter=";")
         wr.writerow(["id", "class", "code", "x", "y", "lon", "lat", "conf", "box_len_m", "body_len_m",
-                     "body_area_m2"])
+                     "body_area_m2", "conditions"])
         for i, a in enumerate(res["animals"]):
             measured = a.get("area_m2") is not None
             wr.writerow([names[i], a["cls"], CODE[a["cls"]], "%.6f" % a["x"], "%.6f" % a["y"],
                          "%.9f" % ll[i][0] if ll else "", "%.9f" % ll[i][1] if ll else "",
                          "%.3f" % a["conf"], "%.3f" % a["len_m"],
-                         "%.2f" % a["body_len_m"] if measured else "", "%.3f" % a["area_m2"] if measured else ""])
+                         "%.2f" % a["body_len_m"] if measured else "", "%.3f" % a["area_m2"] if measured else "",
+                         {"shadow": "shadow", "haze": "fog / haze"}.get(a.get("light"), "")])
     with open(os.path.join(folder, "outlines.json"), "w", encoding="utf-8") as f:   # mask outlines, CRS units
         json.dump({"crs": crs.name if crs is not None else None, "crs_wkt": crs.wkt if crs is not None else None,
                    "animals": [[names[i], a["cls"], [[round(float(x), 9), round(float(y), 9)] for x, y in a["outline"]]]
@@ -612,7 +707,8 @@ def _write_results(chunk, crs, res, params, ui_opts, folder=None, doc_path=None)
                    "crs": crs.name if crs is not None else None, "layers": res["layers"], "counts": res["counts"],
                    "mask_mAP50": res.get("map50"), "params": params, "ui": ui_opts, "rookery_split": res.get("split_note"),
                    "nfs_harem_spots": res.get("nfs_harem"),
-                   "pups": res.get("pup_note"), "sea_lion_split": res.get("ssl_split_note"), "survey_date": res.get("survey_date"),
+                   "pups": res.get("pup_note"), "one_animal": res.get("one_note"), "sea_lion_split": res.get("ssl_split_note"), "survey_date": res.get("survey_date"),
+                   "conditions": dict(res.get("conditions") or {}, note=res.get("conditions_note")) if res.get("conditions") else None,
                    "survey_date_from": res.get("survey_date_from"), "sea_lion_season": res.get("ssl_season"),
                    "manual_check": [{k: v for k, v in mc.items() if k != "rows"}
                                     for mc in res.get("manual_checks") or []],
@@ -656,7 +752,7 @@ def _finish(res, dev_txt):
     checks = res.get("manual_checks") or []
     files_txt = FILES_TXT + (", %s - manual and automatic count per hexagon (or the whole count) and per class"
                              % ", ".join(_check_file(mc) for mc in checks) if checks else "")
-    note = "\n\n".join(n for n in (res.get("pup_note"), res.get("ssl_split_note"), res.get("split_note")) if n)
+    note = "\n\n".join(n for n in (res.get("conditions_note"), res.get("one_note"), res.get("pup_note"), res.get("ssl_split_note"), res.get("split_note")) if n)
     if st.get("gpu_fallback"):
         time_txt += ". " + st["gpu_fallback"]
     full = {k: n for k, n in (st.get("windows_full") or {}).items() if n}
@@ -687,10 +783,11 @@ def _result_html(res, files_txt, time_txt, xr):
         % (tuple(COLOR[k]) + (escape(CODE[k]), escape(LABEL[k]), counts[k], _map_txt(mp.get(k))))
         for k in OUTPUT_KEYS if k in counts)
     rows += "<tr><td><b>Total</b></td><td align='right'>&nbsp;&nbsp;<b>%d</b></td></tr>" % sum(counts.values())
-    for note in (res.get("pup_note"), res.get("ssl_split_note"), res.get("split_note")):
+    for note in (res.get("conditions_note"), res.get("one_note"), res.get("pup_note"), res.get("ssl_split_note"), res.get("split_note")):
         if note:
             warn = any(w in note for w in ("not found", "No sea lion pups", "not exact", "cannot tell", "unknown",
-                                           "not searched", "found no", "not in the models folder"))
+                                           "not searched", "found no", "not in the models folder")) or (
+                note is res.get("conditions_note") and bool((res.get("conditions") or {}).get("warnings")))
             rows += "</table><p style='color:%s'>%s</p><table>" % ("#b04000" if warn else "#555", escape(note))
     mtxt = _manual_text(res)
     if mtxt:
@@ -1077,8 +1174,25 @@ def show_dialog():
                      "same animal with two points: the fur seal pup point is dropped. On the observer's 2026 counts\n"
                      "389 of 399 such pups were sea lion pups and none of 126 on the fur seal pup count was a fur\n"
                      "seal pup; almost no pair overlapped by 5-30 %. Needs both pup classes ticked. Off: such a pup\n"
-                     "is counted twice (as a sea lion pup if the rule below makes it one).")
+                     "may be counted twice (the one-point rule below still takes the pairs above its share).")
     f_sall.addRow("Fur seal pup on a sea lion pup is dropped, outlines overlapping more than:", sp_po)
+    sp_oa = QtWidgets.QSpinBox()
+    sp_oa.setRange(0, 100)
+    sp_oa.setSingleStep(5)
+    sp_oa.setSuffix(" % of the smaller")
+    sp_oa.setValue(int(o["one_animal_pct"]))
+    sp_oa.setSpecialValueText("off")
+    sp_oa.setToolTip("One animal - one point. After all the other merges, two points of any classes whose mask\n"
+                     "outlines overlap by more than this are one animal:\n"
+                     "- a pup and an adult: a pup lying on an adult (covering no more than this of the adult outline,\n"
+                     "  the adult point at least half as confident as the pup point) keeps both points; otherwise a\n"
+                     "  pup-sized pup outline (up to %.1f x the median pup of the count) keeps the pup point, a larger\n"
+                     "  one (a young seal the pup model took too) keeps the adult point;\n"
+                     "- any other two: the more confident point is kept.\n"
+                     "On the 24 July 2026 count: 1588 of 48339 points dropped, the fur seal pup precision against\n"
+                     "the observer rose from 0.889 to 0.919 at the same recall; on the June adult counts in hexagons\n"
+                     "the fur seal adult F1 rose from 0.935 to 0.945." % auc.PUP_TOO_BIG)
+    f_sall.addRow("One animal - one point: two points are one animal, outlines overlapping more than:", sp_oa)
     sl_win = QtWidgets.QSlider(QtCore.Qt.Horizontal)
     sl_win.setRange(25, 100)
     sl_win.setSingleStep(5)
@@ -1173,6 +1287,18 @@ def show_dialog():
     st.addStretch(1)
     cb_sel = QtWidgets.QCheckBox("only inside selected polygons"); cb_sel.setChecked(o["only_selected"])
     form2.addRow(cb_sel)
+    cb_cond = QtWidgets.QCheckBox("check the survey conditions: shadows, fog / haze")
+    cb_cond.setChecked(bool(o.get("check_conditions", True)))
+    cb_cond.setToolTip("After the count, an overview of the orthomosaic (20 cm/px, one more export) is measured in 4 m\n"
+                       "cells near the animals found. Shadow: a cell darker than 0.8 of the median of the cells with\n"
+                       "animals and bluer (water left out). Fog / haze: a cell with animals whose brightness contrast\n"
+                       "is below 0.08. On the 2026 surveys with the observer's counts AUC found 21% of the sea lion\n"
+                       "pups and 73% of the adults in shadows (71% and 97% elsewhere; fur seals not fewer), and in\n"
+                       "fog / haze about 10 points fewer pups and fur seal adults. Warning: 5% of the animals found in\n"
+                       "shadows (only when sea lions are counted) or fog / haze in 20% of the cells with animals; the\n"
+                       "result says so and the layers AUC shadows / AUC fog - haze outline those places. Every animal\n"
+                       "gets its conditions in animals.csv.")
+    form2.addRow(cb_cond)
 
     # other projects of the working folder, counted with the same settings
     cur_psx = Metashape.app.document.path or ""
@@ -1457,7 +1583,7 @@ def show_dialog():
                      (sp_sa, "ssl_subadult_factor"), (sp_fm, "ssl_female_m"), (sp_pt, "ssl_pup_touch_m"),
                      (sp_ht, "ssl_harem_touch_m"), (sp_hb, "ssl_harem_buffer_m"),
                      (sp_tm, "ssl_territory_m"), (sp_tp, "ssl_territory_pup_m"), (sp_gsd, "tile_gsd_mm"),
-                     (sp_cross, "cross_iou"), (sp_pn, "pup_ssl_near_m"), (sp_po, "pup_same_pct"), (sp_thr, "threads"), (sp_te, "nfs_tn_edge_m"),
+                     (sp_cross, "cross_iou"), (sp_pn, "pup_ssl_near_m"), (sp_po, "pup_same_pct"), (sp_oa, "one_animal_pct"), (sp_thr, "threads"), (sp_te, "nfs_tn_edge_m"),
                      (sp_ta, "nfs_tn_alone_m"), (sp_hc, "nfs_harem_conf"), (sp_hg, "nfs_harem_grow_m"),
                      (sp_hn, "nfs_harem_min_adults"), (sp_hi, "nfs_harem_in_ssl_pct")):
             w.setValue(d[k])
@@ -1487,8 +1613,8 @@ def show_dialog():
         return
     classes = [k for k in auc.SPECIES_KEYS if cb_cls[k].isChecked() and cb_cls[k].isEnabled()]
     o.update(models_dir=ed_dir.text(), classes=",".join(classes), tile_gsd_mm=sp_gsd.value(),
-             cross_iou=sp_cross.value(), pup_ssl_near_m=sp_pn.value(), pup_same_pct=sp_po.value(), device=cmb_dev.currentData(), gpu_id=gpu_sel["id"], ov_device=gpu_sel["ov"],
-             threads=sp_thr.value(), only_selected=cb_sel.isChecked(),
+             cross_iou=sp_cross.value(), pup_ssl_near_m=sp_pn.value(), pup_same_pct=sp_po.value(), one_animal_pct=sp_oa.value(), device=cmb_dev.currentData(), gpu_id=gpu_sel["id"], ov_device=gpu_sel["ov"],
+             threads=sp_thr.value(), only_selected=cb_sel.isChecked(), check_conditions=cb_cond.isChecked(),
              bull_factor=sp_bull.value(), bachelor_factor=sp_bach.value(), window_pct=sl_win.value(),
              work_dir=ed_work.text().strip(), ssl_split=cb_ssl.isChecked(), ssl_harem_m=sp_hm.value(),
              ssl_bull_factor=sp_sb.value(), ssl_outside_factor=sp_so.value(), ssl_juvenile_factor=sp_sj.value(),
@@ -1635,7 +1761,8 @@ def _projects_rows(done):
     from auc_core import OUTPUT_KEYS
     keys = [k for k in OUTPUT_KEYS if any(r and k in r["counts"] for _, _, r, _ in done)]
     objs = _checked_objects(done)
-    head = (["project", "status", "minutes", "survey_date"] + keys + ["total"]
+    head = (["project", "status", "minutes", "survey_date"] + keys + ["total", "shadow_pct", "animals_in_shadow",
+                                                                  "fog_haze_pct", "animals_in_fog_haze"]
             + ["%s_%s" % (o[0], c.replace("auto", "auto_in_hexagons")) for o in objs for c in CHECK_COLS]
             + ["results_folder", "project_file"])
     rows = []
@@ -1645,6 +1772,9 @@ def _projects_rows(done):
             continue
         row = ([name, "done", "%.1f" % (res["stats"]["t_total_s"] / 60.0), res.get("survey_date") or ""]
                + [res["counts"].get(k, "") for k in keys] + [sum(res["counts"].values())])
+        cd_ = res.get("conditions")
+        row += (["%.1f" % (100 * cd_["shadow_share"]), cd_["animals_in_shadow"], "%.1f" % (100 * cd_["haze_share"]),
+                 cd_["animals_in_haze"]] if cd_ else ["", "", "", ""])
         for o in objs:
             mc = _check_of(res, o[0]) or {}
             row += [mc[c] if mc.get(c) is not None else "" for c in CHECK_COLS]
@@ -1690,6 +1820,10 @@ def _projects_html(done, table, stopped, n_jobs):
                 cells += "<td colspan='4' style='color:#777' align='center'>no manual count</td>"
         season = {"breakup": " - harems break up, sea lion groups not exact",
                   "late": " - no sea lion groups"}.get(res.get("ssl_season"), "")
+        cd_ = res.get("conditions") or {}
+        season += "".join({"shadow": " - shadows %.0f%%" % (100 * cd_.get("shadow_share", 0)),
+                           "haze": " - fog / haze %.0f%%" % (100 * cd_.get("haze_share", 0))}[k]
+                          for k in cd_.get("warnings") or [])
         day = ("<br><span style='color:%s'>%s%s</span>" % ("#b04000" if season else "#777",
                                                            res.get("survey_date") or "date unknown", season))
         rows.append("<tr><td>%s%s</td><td align='right'>%d</td>%s</tr>"
